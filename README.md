@@ -183,7 +183,7 @@ Matrix rationale: `@elizaos/core` - a runtime dependency imported by `src/servic
 
 The workflow uses no secrets and never starts `sic-escrow-mcp` (the unit tests use a mock MCP caller); the smoke test stays manual because it needs network and the real server - pin it with `SIC_MCP_ARGS="-y sic-escrow-mcp@0.1.0"` when reproducibility matters. The workflow assumes this directory is the repository root (the package's own repo).
 
-CI is green on GitHub for both Node 24 and Node 26 (run: https://github.com/Sobkq/sic-escrow-elizaos/actions/runs/50819094186): every step (`npm ci`, `npm run typecheck`, `npm test`, `npm run build`, package-content assertion) passed on both legs.
+CI is green on GitHub for both Node 24 and Node 26 (see the Actions page: https://github.com/Sobkq/sic-escrow-elizaos/actions): every step (`npm ci`, `npm run typecheck`, `npm test`, `npm run build`, package-content assertion) passed on both legs.
 
 ## License
 

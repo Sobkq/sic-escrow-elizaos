@@ -1,5 +1,5 @@
 SIC escrow edge-scenario demo
-date: 2026-12-21T16:39:38.201Z
+date: 2026-12-21T21:42:54.134Z
 node v26.7.0; anvil Version: 1.11.0; forge Version: 1.11.0; sic-escrow-mcp@0.1.0 (pinned)
 starting fresh anvil on http://127.0.0.1:18546 (chain 31337)
 deploying upstream script/DeployLocal.s.sol (unmodified)
@@ -19,18 +19,18 @@ assert escrow start: expected 0.000000 got 0.000000 OK
 
 === scenario dispute -> arbiter resolve at 60% ===
 balances start: poster 10000.000000 worker 0.000000 treasury 0.000000 escrow 0.000000
-  post "Edge task D: disputed deliverable" taskId 1 deadline 1797874781 tx 0x63e16e4c6186990afe6bdcb3bc0ac24d286d52eb3fa5360c4a37ac1b7e556394 fee 5000 workerNet 995000
-  claim taskId 1 tx 0x9bfe861238b41e46ea2cce7e771ef1c6a0d2dc1c999b24a5eb148ed637af6d7e status Assigned
-  submit taskId 1 tx 0xb000a0fb13515babe8175c381b773cf5d89e2f8db43489f77e8cf12901a20724 status Submitted
+  post "Edge task D: disputed deliverable" taskId 1 deadline 1797892977 tx 0xfd5eb9f6c790cb057fb48d0b12d646169072149e2ae6ac47a194877b8f8c29d8 fee 5000 workerNet 995000
+  claim taskId 1 tx 0x970e15f76dd30baca5e74a9e3bafd9a5de57db4e0e7486a4cbca4647ff56d3bc status Assigned
+  submit taskId 1 tx 0x1dc3119ecdd158fcaac1b8d9f083a84fa9759c8dc99cb02bbb7b5db0ef4a53fe status Submitted
 negative resolve before dispute: reverted in resolveDispute (MCP exposes no reason; contract cause: InvalidStatus)
-  dispute taskId 1 tx 0x30fe3fe2ca140c4e5dc94560c9170f4c65b09c425a4521fd814636edc315fff7 status Disputed
+  dispute taskId 1 tx 0x10b4a2610ece3bd805608855aefa0d5afad5e0bc00cf0c24e5edf5157016e1f8 status Disputed
 negative resolve by non-arbiter: reverted in resolveDispute (MCP exposes no reason; contract cause: NotArbiter)
   preview 6000 bps: workerGross 600000 fee 3000 workerNet 597000 posterRefund 400000
 assert preview workerGross: expected 0.600000 got 0.600000 OK
 assert preview fee: expected 0.003000 got 0.003000 OK
 assert preview workerNet: expected 0.597000 got 0.597000 OK
 assert preview posterRefund: expected 0.400000 got 0.400000 OK
-  resolve taskId 1 tx 0xd7c3fb9ba3fbfb75516c144b7da9c26f1b895e7df5c7a733a55782055a904537 status Resolved
+  resolve taskId 1 tx 0x601208f04391fd97ab6530bca8f5d405de08cf222388f72af042ca22293302be status Resolved
 assert task 1 status Resolved (got Resolved): OK
 balances end: poster 9999.400000 worker 0.597000 treasury 0.003000 escrow 0.000000
 assert poster delta: expected -0.600000 got -0.600000 OK
@@ -42,14 +42,14 @@ scenario dispute -> arbiter resolve at 60%: PASSED
 
 === scenario finalize after review window (poster never accepts) ===
 balances start: poster 9999.400000 worker 0.597000 treasury 0.003000 escrow 0.000000
-  post "Edge task F: silent poster" taskId 2 deadline 1797874792 tx 0x6f6a281207eb2fb7c63e65c4b267eaef6d4ae5316202d5bb5c7f1dc03f41e2c8 fee 5000 workerNet 995000
-  claim taskId 2 tx 0xda642a516553ce367d99afdc24d280227b8237139cc2c78975f8bb3997e5a7b4 status Assigned
-  submit taskId 2 tx 0x929d193f6aa3802660c36fdc8605bb4adc6e06edd0616b510176aa5dd49bf41d status Submitted
+  post "Edge task F: silent poster" taskId 2 deadline 1797892993 tx 0x2057081e9806768ca2eb00eb77e9a164609de447ba4ae9e7811d8aeaf98a0587 fee 5000 workerNet 995000
+  claim taskId 2 tx 0x5b7133dba6edbc6c8845c939b10fe430c27741e4152df12da59bb96a5a8cf2c3 status Assigned
+  submit taskId 2 tx 0xaafca8f8e4bd40610555f3e2501f12124e9957af6c84ae798d82c4d51f563f12 status Submitted
 negative finalize before review window: reverted in finalizeTask (MCP exposes no reason; contract cause: ReviewWindowNotElapsed)
 negative refund while submitted: reverted in refundTask (MCP exposes no reason; contract cause: NotRefundable)
   chain time +259201s (evm_increaseTime + evm_mine)
 negative dispute after review window: reverted in disputeTask (MCP exposes no reason; contract cause: ReviewWindowElapsed)
-  finalize taskId 2 tx 0x6fdcb9487319877547f819a9d2f60c990c43a70311907d8b797edf32a0d56c1c status Accepted
+  finalize taskId 2 tx 0x005f8e16100f12772602c1d729da61f518171700a984f9124ca5af6273c8dc45 status Accepted
 assert task 2 status Accepted (got Accepted): OK
 balances end: poster 9998.400000 worker 1.592000 treasury 0.008000 escrow 0.000000
 assert poster delta: expected -1.000000 got -1.000000 OK
@@ -61,11 +61,11 @@ scenario finalize after review window (poster never accepts): PASSED
 
 === scenario refund after deadline (never claimed) ===
 balances start: poster 9998.400000 worker 1.592000 treasury 0.008000 escrow 0.000000
-  post "Edge task R: nobody claims" taskId 3 deadline 1798130458 tx 0x1d860200745990a9ec1e79f9e609c08532523924e2bf756b2f6b1ce295679869 fee 5000 workerNet 995000
+  post "Edge task R: nobody claims" taskId 3 deadline 1798148659 tx 0x3b09771301c082606b0bb74031061311c9fddcdce934100d8db0924acd046dc9 fee 5000 workerNet 995000
 assert escrow after post: expected 1.000000 got 1.000000 OK
 negative refund before deadline: reverted in refundTask (MCP exposes no reason; contract cause: DeadlineNotReached)
   chain time +61s (evm_increaseTime + evm_mine)
-  refund taskId 3 tx 0x7dee1305b50434fe80c3453d9eaef10472a804766e876edaa70f773eb9ccd7f9 status Refunded
+  refund taskId 3 tx 0xae22b069dd741801f1f31c9322fd4dee08148f8640912640013f7ab02c75fd53 status Refunded
 assert task 3 status Refunded (got Refunded): OK
 balances end: poster 9998.400000 worker 1.592000 treasury 0.008000 escrow 0.000000
 assert poster delta: expected 0.000000 got 0.000000 OK
@@ -77,10 +77,10 @@ scenario refund after deadline (never claimed): PASSED
 
 === scenario cancel unclaimed task (poster) ===
 balances start: poster 9998.400000 worker 1.592000 treasury 0.008000 escrow 0.000000
-  post "Edge task C: cancelled before claim" taskId 4 deadline 1798134062 tx 0x91f910394b1e7ed880b0518c440ff69b865d56820ac5e7ade2e11f93ecb787cc fee 5000 workerNet 995000
+  post "Edge task C: cancelled before claim" taskId 4 deadline 1798152263 tx 0x3299def2e80fa9b49dde17daf4cb8e183511fcbabb2b3227417062fc75c98a1f fee 5000 workerNet 995000
 assert escrow after post: expected 1.000000 got 1.000000 OK
 negative cancel by non-poster: reverted in cancelTask (MCP exposes no reason; contract cause: NotPoster)
-  cancel taskId 4 tx 0xf43268186be054cf6568c879d8ad1367b5768020f0bc483f2dbf111e86631905 status Cancelled
+  cancel taskId 4 tx 0xa8625d68c22e4726cb0638b9c3adef220ff9a31cc632a88a034692a0b60f6d15 status Cancelled
 assert task 4 status Cancelled (got Cancelled): OK
 balances end: poster 9998.400000 worker 1.592000 treasury 0.008000 escrow 0.000000
 assert poster delta: expected 0.000000 got 0.000000 OK

@@ -1,5 +1,5 @@
 SIC two-agent Anvil demo
-date: 2026-12-21T16:39:24.658Z
+date: 2026-12-21T21:42:41.792Z
 node v26.7.0; anvil Version: 1.11.0; forge Version: 1.11.0; sic-escrow-mcp@0.1.0 (pinned)
 starting fresh anvil on http://127.0.0.1:18545 (chain 31337)
 deploying upstream script/DeployLocal.s.sol (unmodified)
@@ -15,17 +15,17 @@ assert worker start: expected 0.000000 got 0.000000 OK
 assert treasury start: expected 0.000000 got 0.000000 OK
 assert escrow start: expected 0.000000 got 0.000000 OK
 step post: poster -> sic_post_task (open task, 1 USDC, worker claims next)
-  taskId 1 tx 0x35dd2a3efd549538a0cdf18525ab12c5e0ea1d5b340d5c19f3d2c207e7a7886e fee 5000 workerNet 995000
+  taskId 1 tx 0x60d759108189f59fb122a6cdbc56f40c7456ad8b24712040312a2a166663b335 fee 5000 workerNet 995000
 negative: poster claims own task (open task, poster is the signer -> PosterCannotWork)
 negative claim own task: reverted in claimTask (MCP exposes no reason; contract cause: PosterCannotWork)
 step claim: worker -> sic_claim
-  tx 0x7930100668241927e5de21f77039d808c8392e09f0dd03f52048cd1e8c9c68e3 status Assigned
+  tx 0x9bfe861238b41e46ea2cce7e771ef1c6a0d2dc1c999b24a5eb148ed637af6d7e status Assigned
 negative: accept before submit (assigned task, poster is the signer -> InvalidStatus)
 negative accept before submit: reverted in acceptTask (MCP exposes no reason; contract cause: InvalidStatus)
 step submit: worker -> sic_submit
-  tx 0xc3437a24e08f5d09a7abd58f86a41ff6d8b60bfc8a9b0db8d09fbe236d7e4014 status Submitted
+  tx 0xd988188f16ed2ca848927888e1c616ae191dec0e23174aaa4ee0a42d3bccfab2 status Submitted
 step accept: poster -> sic_accept
-  tx 0x4195502512d4e449f21817c805bb564700c936b1cd94f34693ab4d289483b68b status Accepted
+  tx 0x5d81410b0f7bec508780a0a68e7c91d4495416bdb3b7ede43a79c74da63fcf8d status Accepted
 balances end: poster 9999.000000 worker 0.995000 treasury 0.005000 escrow 0.000000
 assert poster delta: expected -1.000000 got -1.000000 OK
 assert worker delta: expected 0.995000 got 0.995000 OK

@@ -7,7 +7,7 @@
   <circle cx="58" cy="18" r="6" fill="#98c379"/>
   <text x="76" y="22.5" fill="#9da5b4">npm run demo - SIC two-agent Anvil demo</text>
     <text x="16" y="68" fill="#abb2bf">SIC two-agent Anvil demo</text>
-    <text x="16" y="89" fill="#abb2bf">date: 2026-12-21T16:39:24.658Z</text>
+    <text x="16" y="89" fill="#abb2bf">date: 2026-12-21T21:42:41.792Z</text>
     <text x="16" y="110" fill="#abb2bf">node v26.7.0; anvil Version: 1.11.0; forge Version: 1.11.0; sic-escrow-mcp@0.1.0 (pinned)</text>
     <text x="16" y="131" fill="#abb2bf">starting fresh anvil on http://127.0.0.1:18545 (chain 31337)</text>
     <text x="16" y="152" fill="#abb2bf">deploying upstream script/DeployLocal.s.sol (unmodified)</text>
@@ -23,17 +23,17 @@
     <text x="16" y="362" fill="#98c379">assert treasury start: expected 0.000000 got 0.000000 OK</text>
     <text x="16" y="383" fill="#98c379">assert escrow start: expected 0.000000 got 0.000000 OK</text>
     <text x="16" y="404" fill="#61afef">step post: poster -&gt; sic_post_task (open task, 1 USDC, worker claims next)</text>
-    <text x="16" y="425" fill="#abb2bf">  taskId 1 tx 0x35dd2a3efd549538a0cdf18525ab12c5e0ea1d5b340d5c19f3d2c207e7a7886e fee 5000 workerNet 995000</text>
+    <text x="16" y="425" fill="#abb2bf">  taskId 1 tx 0x60d759108189f59fb122a6cdbc56f40c7456ad8b24712040312a2a166663b335 fee 5000 workerNet 995000</text>
     <text x="16" y="446" fill="#abb2bf">negative: poster claims own task (open task, poster is the signer -&gt; PosterCannotWork)</text>
     <text x="16" y="467" fill="#e5c07b">negative claim own task: reverted in claimTask (MCP exposes no reason; contract cause: PosterCannotWork)</text>
     <text x="16" y="488" fill="#61afef">step claim: worker -&gt; sic_claim</text>
-    <text x="16" y="509" fill="#abb2bf">  tx 0x7930100668241927e5de21f77039d808c8392e09f0dd03f52048cd1e8c9c68e3 status Assigned</text>
+    <text x="16" y="509" fill="#abb2bf">  tx 0x9bfe861238b41e46ea2cce7e771ef1c6a0d2dc1c999b24a5eb148ed637af6d7e status Assigned</text>
     <text x="16" y="530" fill="#abb2bf">negative: accept before submit (assigned task, poster is the signer -&gt; InvalidStatus)</text>
     <text x="16" y="551" fill="#e5c07b">negative accept before submit: reverted in acceptTask (MCP exposes no reason; contract cause: InvalidStatus)</text>
     <text x="16" y="572" fill="#61afef">step submit: worker -&gt; sic_submit</text>
-    <text x="16" y="593" fill="#abb2bf">  tx 0xc3437a24e08f5d09a7abd58f86a41ff6d8b60bfc8a9b0db8d09fbe236d7e4014 status Submitted</text>
+    <text x="16" y="593" fill="#abb2bf">  tx 0xd988188f16ed2ca848927888e1c616ae191dec0e23174aaa4ee0a42d3bccfab2 status Submitted</text>
     <text x="16" y="614" fill="#61afef">step accept: poster -&gt; sic_accept</text>
-    <text x="16" y="635" fill="#abb2bf">  tx 0x4195502512d4e449f21817c805bb564700c936b1cd94f34693ab4d289483b68b status Accepted</text>
+    <text x="16" y="635" fill="#abb2bf">  tx 0x5d81410b0f7bec508780a0a68e7c91d4495416bdb3b7ede43a79c74da63fcf8d status Accepted</text>
     <text x="16" y="656" fill="#56b6c2">balances end: poster 9999.000000 worker 0.995000 treasury 0.005000 escrow 0.000000</text>
     <text x="16" y="677" fill="#98c379">assert poster delta: expected -1.000000 got -1.000000 OK</text>
     <text x="16" y="698" fill="#98c379">assert worker delta: expected 0.995000 got 0.995000 OK</text>
