@@ -1,0 +1,44 @@
+# CI for the ElizaOS SIC escrow plugin package.
+# Written for this directory as the repository root (the package's own repo).
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Node ${{ matrix.node }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # @elizaos/core (runtime dependency) declares engines.node >= 24, so the
+        # 20/22 legs are unsupported. 24 = declared floor / oldest LTS, 26 = current LTS.
+        node: [24, 26]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      # Asserts the tarball really contains dist/ (manifest `files`), README, LICENSE and SECURITY.md.
+      # --ignore-scripts: the prepack hook (`npm run build`) already ran in the previous step, and
+      # skipping it keeps lifecycle banners out of the captured stdout, so pack.json is pure JSON.
+      - name: Check package contents
+        run: |
+          npm pack --dry-run --json --ignore-scripts > pack.json
+          node -e "const [p]=require('./pack.json');const names=p.files.map(f=>f.path);const required=['dist/plugin.js','dist/plugin.d.ts','README.md','LICENSE','SECURITY.md'];const missing=required.filter(n=>!names.includes(n));if(missing.length){console.error('missing from tarball: '+missing.join(', '));process.exit(1)}console.log('tarball ok: '+p.files.length+' files')"

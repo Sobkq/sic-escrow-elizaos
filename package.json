@@ -1,0 +1,67 @@
+{
+  "name": "@sic/plugin-elizaos",
+  "version": "0.0.1",
+  "description": "ElizaOS plugin exposing SIC escrow tools over MCP. Read-only by default.",
+  "license": "MIT",
+  "author": "SIC contributors",
+  "homepage": "https://github.com/Sobkq/sic-escrow-elizaos#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Sobkq/sic-escrow-elizaos.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Sobkq/sic-escrow-elizaos/issues"
+  },
+  "keywords": [
+    "elizaos",
+    "sic",
+    "escrow",
+    "mcp",
+    "modelcontextprotocol",
+    "usdc",
+    "base",
+    "agent",
+    "plugin"
+  ],
+  "type": "module",
+  "main": "./dist/plugin.js",
+  "types": "./dist/plugin.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/plugin.d.ts",
+      "import": "./dist/plugin.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE",
+    "SECURITY.md"
+  ],
+  "engines": {
+    "node": ">=24"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "clean": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",
+    "prebuild": "npm run clean",
+    "build": "tsc -p tsconfig.build.json",
+    "prepack": "npm run build",
+    "test": "tsx --test \"test/*.test.ts\"",
+    "typecheck": "tsc --noEmit",
+    "smoke:mcp": "node scripts/mcp-smoke.mjs",
+    "demo": "tsx scripts/demo.ts",
+    "demo:edge": "tsx scripts/demo-edge.ts"
+  },
+  "dependencies": {
+    "@elizaos/core": "^2.0.5",
+    "@modelcontextprotocol/sdk": "^1.24.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.19.0",
+    "tsx": "^4.20.6",
+    "typescript": "^5.9.3"
+  }
+}

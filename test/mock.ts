@@ -1,0 +1,52 @@
+// Shared test doubles: a mock MCP caller and a minimal runtime stub. No
+// server, no chain, no keys - actions only see these interfaces.
+import type { IAgentRuntime, Memory } from "@elizaos/core";
+import type { McpToolCaller, McpToolResult } from "../src/mcp.js";
+import { SIC_MCP_SERVICE } from "../src/service.js";
+
+export type Call = { name: string; args?: Record<string, unknown> };
+
+export type MockCaller = McpToolCaller & { calls: Call[]; closeCount: () => number };
+
+export function mockCaller(result: McpToolResult | ((name: string, args?: Record<string, unknown>) => McpToolResult)): MockCaller {
+  const calls: Call[] = [];
+  let closed = 0;
+  return {
+    calls,
+    closeCount: () => closed,
+    async listTools() {
+      return [
+        "sic_config",
+        "sic_quote",
+        "sic_read_task",
+        "sic_preview_resolve",
+        "sic_list_tasks",
+        "sic_post_task",
+        "sic_assign_worker",
+        "sic_resolve",
+        "sic_claim",
+        "sic_submit",
+        "sic_accept",
+        "sic_dispute",
+        "sic_refund",
+        "sic_cancel",
+        "sic_finalize",
+      ];
+    },
+    async callTool(name, args) {
+      calls.push({ name, args });
+      return typeof result === "function" ? result(name, args) : result;
+    },
+    async close() {
+      closed += 1;
+    },
+  };
+}
+
+export function mockRuntime(caller: McpToolCaller | null): IAgentRuntime {
+  return {
+    getService: (serviceType: string) => (serviceType === SIC_MCP_SERVICE ? caller : null),
+  } as unknown as IAgentRuntime;
+}
+
+export const message = (text: string): Memory => ({ content: { text } }) as unknown as Memory;

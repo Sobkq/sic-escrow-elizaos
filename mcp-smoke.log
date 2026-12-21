@@ -1,0 +1,18 @@
+tools/list -> 15 tools
+- sic_config
+- sic_quote
+- sic_post_task
+- sic_assign_worker
+- sic_resolve
+- sic_claim
+- sic_submit
+- sic_accept
+- sic_dispute
+- sic_refund
+- sic_cancel
+- sic_finalize
+- sic_read_task
+- sic_preview_resolve
+- sic_list_tasks
+coverage 15/15: sic_config, sic_quote, sic_read_task, sic_preview_resolve, sic_list_tasks, sic_post_task, sic_assign_worker, sic_resolve, sic_claim, sic_submit, sic_accept, sic_dispute, sic_refund, sic_cancel, sic_finalize
+SMOKE OK
