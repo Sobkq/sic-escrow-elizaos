@@ -199,7 +199,12 @@ const URL_SCHEME = /^[a-z][a-z0-9+.-]*:\/\//i;
 const ENDPOINT_PROTOCOLS = new Set(["http:", "https:", "ws:", "wss:"]);
 /** Below this length a secret is only redacted as a whole token: a bare substring match would mangle every word. */
 const SHORT_SECRET_LENGTH = 8;
-/** A one-character value cannot be redacted without destroying all text. */
+/**
+ * One-character values are never treated as secrets: they carry no real
+ * entropy, and whole-token matching would still mangle every standalone
+ * letter (JSON keys, words) for no security gain. The boundary is deliberate
+ * and pinned by a test.
+ */
 const MIN_SECRET_LENGTH = 2;
 
 /**

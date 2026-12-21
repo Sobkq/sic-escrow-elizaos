@@ -246,6 +246,15 @@ describe("env value redaction", { concurrency: false }, () => {
     const out = redactEnvValues("key abc but abcdef stays", { GITHUB_TOKEN: "abc" });
     assert.equal(out, "key [redacted] but abcdef stays");
   });
+
+  test("two characters are the boundary: still whole-token only", () => {
+    assert.equal(redactEnvValues("ab = 1 but abc stays", { GITHUB_TOKEN: "ab" }), "[redacted] = 1 but abc stays");
+  });
+
+  test("a one-character value is never a secret: it would mangle JSON keys and words", () => {
+    const text = '{"a": 1, "x": "mode x"}';
+    assert.equal(redactEnvValues(text, { SIC_API_KEY: "x", GITHUB_TOKEN: "a" }), text);
+  });
 });
 
 describe("endpoint URL redaction (SIC_RPC_URL)", { concurrency: false }, () => {
