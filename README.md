@@ -8,7 +8,7 @@ ElizaOS plugin that exposes SIC escrow task actions to an agent over MCP (stdio 
 
 **Links:** [SIC escrow](https://github.com/siccfo/sic-escrow) · [Live task board](https://siccfo.github.io/sic-escrow/) · [`sic-escrow-mcp`](https://www.npmjs.com/package/sic-escrow-mcp)
 
-Each action resolves the `sic_mcp` service from the ElizaOS runtime and calls exactly one `sic-escrow-mcp` tool. The MCP server owns the chain client, the spend caps, the dry-run default and the keys; the plugin never signs anything.
+Each action resolves the `sic_mcp` service from the ElizaOS runtime and calls exactly one `sic-escrow-mcp` tool. The MCP server owns the chain client, the dry-run default and the keys; the plugin never signs anything, and it adds its own client-side guards on top (tool allowlist, spend cap, Base mainnet gate for writes, secret redaction - see [Security](#security)).
 
 ## Install
 
@@ -47,6 +47,8 @@ npm run demo
 # inside the sic-escrow monorepo: npm run demo --prefix local/integrations/elizaos
 ```
 
+Both demos accept `--no-write` (`npm run demo -- --no-write`): every assertion still runs, but the tracked transcripts and SVGs are left untouched - use it in CI or when you do not want artifact churn in `git status`.
+
 It starts a fresh Anvil, deploys the unmodified upstream `script/DeployLocal.s.sol`, runs two agents (poster and worker) through `post -> claim -> submit -> accept` over two `sic-escrow-mcp` servers with separate signer keys, shows two negative paths, asserts exact USDC deltas and ends with `ALL ASSERTIONS PASSED`.
 
 The lifecycle edge branches (dispute/resolve, finalize, refund, cancel) are covered by:
@@ -54,6 +56,43 @@ The lifecycle edge branches (dispute/resolve, finalize, refund, cancel) are cove
 ```bash
 npm run demo:edge
 ```
+
+### Visual demo
+
+Both transcripts are rendered to SVG from the real run - no hand-drawn screenshot. A passing `npm run demo` / `npm run demo:edge` rewrites the transcripts and the images below as one transaction (staged temp files, backups and a rollback, so a failed run never leaves a partial overwrite); pass `--no-write` to skip it. `npm run svg -- demo-transcript.log docs/demo.svg "npm run demo"` regenerates one from a committed transcript.
+
+![Two-agent Anvil demo: post, claim, submit, accept with exact USDC deltas](docs/demo.svg)
+
+![Edge-scenario demo: dispute/resolve, finalize, refund, cancel](docs/demo-edge.svg)
+
+### Read-only Base mainnet check
+
+Inspects the live deployment with **no key at all**: the script refuses to run when `SIC_PRIVATE_KEY` or `SIC_MCP_ALLOW_WRITES` is set, calls only read tools (`sic_config`, `sic_list_tasks`, `sic_read_task`) and sends no transaction.
+
+```bash
+SIC_RPC_URL=https://mainnet.base.org \
+SIC_ESCROW_ADDRESS=0x6a156bb17046cb941b79ac7691b242163f98a472 \
+SIC_USDC_ADDRESS=0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913 \
+npm run mainnet:check
+```
+
+Verified on 2026-12-21 against chain 8453. Excerpt of the real output:
+
+```text
+rpc chain id: 8453
+chain 8453: SIC_MAINNET=true set for the read-only child process
+sic_config:
+  "version": "SICEscrow-0.3.0",
+  "feeBps": 50,
+  "maxTaskAmountUsdc": "100.000000",
+  "maxTotalEscrowedUsdc": "1000.000000",
+  "writesEnabled": false,
+  "signer": null,
+sic_list_tasks: 9 task(s) - ids 1, 2, 3, 4, 5, 6, 7, 8, 9
+READ-ONLY MAINNET CHECK OK: no key was used and no transaction was sent.
+```
+
+`SIC_MAINNET=true` is set only for the read-only child process (the MCP server requires the opt-in even to read chain 8453); it is a flag, not a key. A real mainnet round trip (a write) is not part of this check and needs an explicit user decision.
 
 ## Actions
 
@@ -80,10 +119,12 @@ All 15 `sic-escrow-mcp` tools are mapped to actions (5 read, 10 write):
 ## Security
 
 - Read-only and dry-run by default: the plugin never sets `SIC_MCP_ALLOW_WRITES`, `SIC_PRIVATE_KEY` or `SIC_MAINNET`; it only passes the environment through. Without `SIC_MCP_ALLOW_WRITES=true` and a signing key on the MCP server, write tools return a dry-run preview and send no transaction.
+- Client-side defense in depth: every call through the plugin's `sic_mcp` service is guarded before it reaches the MCP server - only the 15 known `sic_*` tools, a 5 USDC spend cap on `sic_post_task` (`SIC_MCP_MAX_TASK_USDC`, both `amount` and `amountUsdc` are checked; an amount that is present but cannot be parsed is refused, fail closed), a Base mainnet gate for write tools (chain 8453 requires `SIC_MAINNET=true`; an unreadable chain id fails closed), and redaction of secret env values from result text and error messages.
+- Redaction boundary: values of secret-looking env names (`*PRIVATE*`, `*SECRET*`, `*TOKEN*`, `*API_KEY*`, `*PASSWORD*`...) and any 64-hex value are hidden wherever they appear; names ending in `_KEY`, `_TOKEN`, `_SECRET` or `_PRIVATE_KEY` are secret whatever the value length; endpoint URLs (`SIC_RPC_URL`...) keep only their origin - the host stays for diagnosis, path and query are dropped because they often embed an API key. Matching covers the raw value, its 0x-less form and its URL-encoded/URL-decoded forms, and the path/query parts of endpoint URLs are matched as standalone secrets too. Known limits: values shorter than 8 characters are only matched as whole tokens (a bare substring match would mangle every word), and a one-character value cannot be redacted.
 - Private keys live only in the MCP server environment - never in this plugin, its config, its logs or its tests.
 - The server refuses tasks above `SIC_MCP_MAX_TASK_USDC` (default 5 USDC) and above the on-chain per-task/TVL caps.
 - Base mainnet (chain 8453) needs an explicit `SIC_MAINNET=true`.
-- Tests use a mock MCP caller only: no server, no chain, no keys.
+- Tests use a mock MCP caller and a fake fetch only: no server, no chain, no keys. The guards (allowlist, spend cap, mainnet gate, redaction) have their own suite in `test/guards.test.ts`.
 
 To allow writes (demo on Anvil only):
 
@@ -125,9 +166,10 @@ Chain time is moved with `evm_increaseTime` + `evm_mine` (the 3-day review windo
 ## Develop
 
 ```bash
-npm test          # unit tests (mock MCP): actions, validation, lifecycle
+npm test          # unit tests (mock MCP): actions, validation, lifecycle, guards
 npm run typecheck # tsc --noEmit
 npm run build     # tsc -p tsconfig.build.json -> dist/ (plugin.js + .d.ts declarations)
+npm run svg -- demo-transcript.log docs/demo.svg "npm run demo" # transcript -> terminal-style SVG
 npm run smoke:mcp # starts the real MCP server, asserts tool names, writes mcp-smoke.log
 ```
 

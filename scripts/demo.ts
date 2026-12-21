@@ -11,17 +11,20 @@
  * used after the chain id is confirmed to be a local Anvil.
  */
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createStdioMcpCaller, type McpToolCaller } from "../src/mcp.js";
 import { parseAnvilAccounts, type AnvilAccount } from "./anvil-accounts.js";
+import { transcriptToSvg } from "./render-svg.js";
+import { artifactsEnabled, publishArtifacts } from "./transcript-store.js";
 
 const PACKAGE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const REPO_ROOT = path.resolve(PACKAGE_ROOT, "../../..");
 const UPSTREAM_ROOT = path.join(REPO_ROOT, "work", "upstream", "sic-escrow");
 const TRANSCRIPT_PATH = path.join(PACKAGE_ROOT, "demo-transcript.log");
+const SVG_PATH = path.join(PACKAGE_ROOT, "docs", "demo.svg");
 
 const PORT = process.env.SIC_DEMO_PORT ?? "18545";
 const RPC_URL = `http://127.0.0.1:${PORT}`;
@@ -46,13 +49,18 @@ function log(line: string): void {
 }
 
 function flushTranscript(outcome: string): void {
-  if (outcome !== "ALL ASSERTIONS PASSED") {
-    // Never overwrite the committed passing transcript with a failed run.
-    console.error(`transcript not written (${outcome})`);
+  if (!artifactsEnabled()) {
+    console.error(`--no-write: transcript and SVG not written (${outcome})`);
     return;
   }
-  transcript.push(`outcome: ${outcome}`);
-  writeFileSync(TRANSCRIPT_PATH, `${transcript.join("\n")}\n`);
+  const ok = "ALL ASSERTIONS PASSED";
+  // A failed run must never overwrite the committed passing transcript or SVG.
+  const lines = outcome === ok ? [...transcript, `outcome: ${outcome}`] : transcript;
+  const written = publishArtifacts(outcome, ok, [
+    { path: TRANSCRIPT_PATH, content: `${lines.join("\n")}\n` },
+    { path: SVG_PATH, content: transcriptToSvg(lines, { title: "npm run demo - SIC two-agent Anvil demo" }) },
+  ]);
+  if (!written) console.error(`transcript not written (${outcome})`);
 }
 
 function fmt(units: bigint): string {

@@ -1,8 +1,9 @@
 // Shared test doubles: a mock MCP caller and a minimal runtime stub. No
 // server, no chain, no keys - actions only see these interfaces.
 import type { IAgentRuntime, Memory } from "@elizaos/core";
+import type { GuardOptions } from "../src/guards.js";
 import type { McpToolCaller, McpToolResult } from "../src/mcp.js";
-import { SIC_MCP_SERVICE } from "../src/service.js";
+import { SIC_MCP_SERVICE, SicMcpService } from "../src/service.js";
 
 export type Call = { name: string; args?: Record<string, unknown> };
 
@@ -47,6 +48,15 @@ export function mockRuntime(caller: McpToolCaller | null): IAgentRuntime {
   return {
     getService: (serviceType: string) => (serviceType === SIC_MCP_SERVICE ? caller : null),
   } as unknown as IAgentRuntime;
+}
+
+/**
+ * Runtime whose sic_mcp service is the real SicMcpService over a mock caller,
+ * so an action handler exercises action -> service -> guards -> caller.
+ */
+export function mockServiceRuntime(caller: McpToolCaller, guards: GuardOptions = {}): IAgentRuntime {
+  const service = new SicMcpService(mockRuntime(caller), caller, guards);
+  return mockRuntime(service as unknown as McpToolCaller);
 }
 
 export const message = (text: string): Memory => ({ content: { text } }) as unknown as Memory;

@@ -22,7 +22,7 @@ import { SicMcpService } from "./service.js";
 export const sicPlugin: Plugin = {
   name: "sic-escrow",
   description:
-    "SIC USDC task escrow over MCP: all 15 sic-escrow-mcp tools as actions - read tasks/config/quotes and (opt-in) post, assign, claim, submit, accept, dispute, refund, cancel, finalize and resolve on Base or a local Anvil. Read-only/dry-run by default: writes need SIC_MCP_ALLOW_WRITES=true and a signing key on the MCP server.",
+    "SIC USDC task escrow over MCP: all 15 sic-escrow-mcp tools as actions - read tasks/config/quotes and (opt-in) post, assign, claim, submit, accept, dispute, refund, cancel, finalize and resolve on Base or a local Anvil. Read-only/dry-run by default: writes need SIC_MCP_ALLOW_WRITES=true and a signing key on the MCP server. Client-side guards: known sic_* tools only, SIC_MCP_MAX_TASK_USDC spend cap, SIC_MAINNET gate for writes, secret redaction.",
   actions: [
     sicReadTaskAction,
     sicListTasksAction,

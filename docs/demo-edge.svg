@@ -1,0 +1,103 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1351" height="1937" viewBox="0 0 1351 1937" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="13">
+  <rect width="1351" height="1937" rx="8" fill="#282c34"/>
+  <rect width="1351" height="36" rx="8" fill="#21252b"/>
+  <rect y="28" width="1351" height="8" fill="#21252b"/>
+  <circle cx="18" cy="18" r="6" fill="#e06c75"/>
+  <circle cx="38" cy="18" r="6" fill="#e5c07b"/>
+  <circle cx="58" cy="18" r="6" fill="#98c379"/>
+  <text x="76" y="22.5" fill="#9da5b4">npm run demo:edge - SIC lifecycle edge scenarios</text>
+    <text x="16" y="68" fill="#abb2bf">SIC escrow edge-scenario demo</text>
+    <text x="16" y="89" fill="#abb2bf">date: 2026-12-21T16:39:38.201Z</text>
+    <text x="16" y="110" fill="#abb2bf">node v26.7.0; anvil Version: 1.11.0; forge Version: 1.11.0; sic-escrow-mcp@0.1.0 (pinned)</text>
+    <text x="16" y="131" fill="#abb2bf">starting fresh anvil on http://127.0.0.1:18546 (chain 31337)</text>
+    <text x="16" y="152" fill="#abb2bf">deploying upstream script/DeployLocal.s.sol (unmodified)</text>
+    <text x="16" y="173" fill="#abb2bf">deployed usdc 0x5fbdb2315678afecb367f032d93f642f64180aa3 escrow 0xe7f1725e7734ce288f8367e1bb143e90bb3f0512</text>
+    <text x="16" y="194" fill="#abb2bf">poster 0x90F79bf6EB2c4f870365E785982E1f101E93b906 (anvil #3, funded by the deploy script)</text>
+    <text x="16" y="215" fill="#abb2bf">worker 0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65 (anvil #4)</text>
+    <text x="16" y="236" fill="#abb2bf">arbiter 0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC (anvil #2, immutable dispute arbiter)</text>
+    <text x="16" y="257" fill="#abb2bf">treasury 0x70997970C51812dc3A010C7d01b50e0d17dc79C8 (anvil #1)</text>
+    <text x="16" y="278" fill="#abb2bf">starting three sic-escrow-mcp@0.1.0 servers over stdio (poster, worker, arbiter keys)</text>
+    <text x="16" y="299" fill="#abb2bf">chain 31337 signer poster 0x90F79bf6EB2c4f870365E785982E1f101E93b906 writesEnabled true</text>
+    <text x="16" y="320" fill="#abb2bf">review window 259200s fee 50 bps arbiter 0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC</text>
+    <text x="16" y="341" fill="#56b6c2">balances start: poster 10000.000000 worker 0.000000 treasury 0.000000 escrow 0.000000</text>
+    <text x="16" y="362" fill="#98c379">assert poster mint: expected 10000.000000 got 10000.000000 OK</text>
+    <text x="16" y="383" fill="#98c379">assert worker start: expected 0.000000 got 0.000000 OK</text>
+    <text x="16" y="404" fill="#98c379">assert treasury start: expected 0.000000 got 0.000000 OK</text>
+    <text x="16" y="425" fill="#98c379">assert escrow start: expected 0.000000 got 0.000000 OK</text>
+    <text x="16" y="446" fill="#abb2bf">
+=== scenario dispute -&gt; arbiter resolve at 60% ===</text>
+    <text x="16" y="467" fill="#56b6c2">balances start: poster 10000.000000 worker 0.000000 treasury 0.000000 escrow 0.000000</text>
+    <text x="16" y="488" fill="#abb2bf">  post &quot;Edge task D: disputed deliverable&quot; taskId 1 deadline 1797874781 tx 0x63e16e4c6186990afe6bdcb3bc0ac24d286d52eb3fa5360c4a37ac1b7e556394 fee 5000 workerNet 995000</text>
+    <text x="16" y="509" fill="#abb2bf">  claim taskId 1 tx 0x9bfe861238b41e46ea2cce7e771ef1c6a0d2dc1c999b24a5eb148ed637af6d7e status Assigned</text>
+    <text x="16" y="530" fill="#abb2bf">  submit taskId 1 tx 0xb000a0fb13515babe8175c381b773cf5d89e2f8db43489f77e8cf12901a20724 status Submitted</text>
+    <text x="16" y="551" fill="#e5c07b">negative resolve before dispute: reverted in resolveDispute (MCP exposes no reason; contract cause: InvalidStatus)</text>
+    <text x="16" y="572" fill="#abb2bf">  dispute taskId 1 tx 0x30fe3fe2ca140c4e5dc94560c9170f4c65b09c425a4521fd814636edc315fff7 status Disputed</text>
+    <text x="16" y="593" fill="#e5c07b">negative resolve by non-arbiter: reverted in resolveDispute (MCP exposes no reason; contract cause: NotArbiter)</text>
+    <text x="16" y="614" fill="#abb2bf">  preview 6000 bps: workerGross 600000 fee 3000 workerNet 597000 posterRefund 400000</text>
+    <text x="16" y="635" fill="#98c379">assert preview workerGross: expected 0.600000 got 0.600000 OK</text>
+    <text x="16" y="656" fill="#98c379">assert preview fee: expected 0.003000 got 0.003000 OK</text>
+    <text x="16" y="677" fill="#98c379">assert preview workerNet: expected 0.597000 got 0.597000 OK</text>
+    <text x="16" y="698" fill="#98c379">assert preview posterRefund: expected 0.400000 got 0.400000 OK</text>
+    <text x="16" y="719" fill="#abb2bf">  resolve taskId 1 tx 0xd7c3fb9ba3fbfb75516c144b7da9c26f1b895e7df5c7a733a55782055a904537 status Resolved</text>
+    <text x="16" y="740" fill="#98c379">assert task 1 status Resolved (got Resolved): OK</text>
+    <text x="16" y="761" fill="#56b6c2">balances end: poster 9999.400000 worker 0.597000 treasury 0.003000 escrow 0.000000</text>
+    <text x="16" y="782" fill="#98c379">assert poster delta: expected -0.600000 got -0.600000 OK</text>
+    <text x="16" y="803" fill="#98c379">assert worker delta: expected 0.597000 got 0.597000 OK</text>
+    <text x="16" y="824" fill="#98c379">assert treasury delta: expected 0.003000 got 0.003000 OK</text>
+    <text x="16" y="845" fill="#98c379">assert escrow delta: expected 0.000000 got 0.000000 OK</text>
+    <text x="16" y="866" fill="#98c379">assert conservation: expected 10000.000000 got 10000.000000 OK</text>
+    <text x="16" y="887" fill="#61afef">scenario dispute -&gt; arbiter resolve at 60%: PASSED</text>
+    <text x="16" y="908" fill="#abb2bf">
+=== scenario finalize after review window (poster never accepts) ===</text>
+    <text x="16" y="929" fill="#56b6c2">balances start: poster 9999.400000 worker 0.597000 treasury 0.003000 escrow 0.000000</text>
+    <text x="16" y="950" fill="#abb2bf">  post &quot;Edge task F: silent poster&quot; taskId 2 deadline 1797874792 tx 0x6f6a281207eb2fb7c63e65c4b267eaef6d4ae5316202d5bb5c7f1dc03f41e2c8 fee 5000 workerNet 995000</text>
+    <text x="16" y="971" fill="#abb2bf">  claim taskId 2 tx 0xda642a516553ce367d99afdc24d280227b8237139cc2c78975f8bb3997e5a7b4 status Assigned</text>
+    <text x="16" y="992" fill="#abb2bf">  submit taskId 2 tx 0x929d193f6aa3802660c36fdc8605bb4adc6e06edd0616b510176aa5dd49bf41d status Submitted</text>
+    <text x="16" y="1013" fill="#e5c07b">negative finalize before review window: reverted in finalizeTask (MCP exposes no reason; contract cause: ReviewWindowNotElapsed)</text>
+    <text x="16" y="1034" fill="#e5c07b">negative refund while submitted: reverted in refundTask (MCP exposes no reason; contract cause: NotRefundable)</text>
+    <text x="16" y="1055" fill="#abb2bf">  chain time +259201s (evm_increaseTime + evm_mine)</text>
+    <text x="16" y="1076" fill="#e5c07b">negative dispute after review window: reverted in disputeTask (MCP exposes no reason; contract cause: ReviewWindowElapsed)</text>
+    <text x="16" y="1097" fill="#abb2bf">  finalize taskId 2 tx 0x6fdcb9487319877547f819a9d2f60c990c43a70311907d8b797edf32a0d56c1c status Accepted</text>
+    <text x="16" y="1118" fill="#98c379">assert task 2 status Accepted (got Accepted): OK</text>
+    <text x="16" y="1139" fill="#56b6c2">balances end: poster 9998.400000 worker 1.592000 treasury 0.008000 escrow 0.000000</text>
+    <text x="16" y="1160" fill="#98c379">assert poster delta: expected -1.000000 got -1.000000 OK</text>
+    <text x="16" y="1181" fill="#98c379">assert worker delta: expected 0.995000 got 0.995000 OK</text>
+    <text x="16" y="1202" fill="#98c379">assert treasury delta: expected 0.005000 got 0.005000 OK</text>
+    <text x="16" y="1223" fill="#98c379">assert escrow delta: expected 0.000000 got 0.000000 OK</text>
+    <text x="16" y="1244" fill="#98c379">assert conservation: expected 10000.000000 got 10000.000000 OK</text>
+    <text x="16" y="1265" fill="#61afef">scenario finalize after review window (poster never accepts): PASSED</text>
+    <text x="16" y="1286" fill="#abb2bf">
+=== scenario refund after deadline (never claimed) ===</text>
+    <text x="16" y="1307" fill="#56b6c2">balances start: poster 9998.400000 worker 1.592000 treasury 0.008000 escrow 0.000000</text>
+    <text x="16" y="1328" fill="#abb2bf">  post &quot;Edge task R: nobody claims&quot; taskId 3 deadline 1798130458 tx 0x1d860200745990a9ec1e79f9e609c08532523924e2bf756b2f6b1ce295679869 fee 5000 workerNet 995000</text>
+    <text x="16" y="1349" fill="#98c379">assert escrow after post: expected 1.000000 got 1.000000 OK</text>
+    <text x="16" y="1370" fill="#e5c07b">negative refund before deadline: reverted in refundTask (MCP exposes no reason; contract cause: DeadlineNotReached)</text>
+    <text x="16" y="1391" fill="#abb2bf">  chain time +61s (evm_increaseTime + evm_mine)</text>
+    <text x="16" y="1412" fill="#abb2bf">  refund taskId 3 tx 0x7dee1305b50434fe80c3453d9eaef10472a804766e876edaa70f773eb9ccd7f9 status Refunded</text>
+    <text x="16" y="1433" fill="#98c379">assert task 3 status Refunded (got Refunded): OK</text>
+    <text x="16" y="1454" fill="#56b6c2">balances end: poster 9998.400000 worker 1.592000 treasury 0.008000 escrow 0.000000</text>
+    <text x="16" y="1475" fill="#98c379">assert poster delta: expected 0.000000 got 0.000000 OK</text>
+    <text x="16" y="1496" fill="#98c379">assert worker delta: expected 0.000000 got 0.000000 OK</text>
+    <text x="16" y="1517" fill="#98c379">assert treasury delta: expected 0.000000 got 0.000000 OK</text>
+    <text x="16" y="1538" fill="#98c379">assert escrow delta: expected 0.000000 got 0.000000 OK</text>
+    <text x="16" y="1559" fill="#98c379">assert conservation: expected 10000.000000 got 10000.000000 OK</text>
+    <text x="16" y="1580" fill="#61afef">scenario refund after deadline (never claimed): PASSED</text>
+    <text x="16" y="1601" fill="#abb2bf">
+=== scenario cancel unclaimed task (poster) ===</text>
+    <text x="16" y="1622" fill="#56b6c2">balances start: poster 9998.400000 worker 1.592000 treasury 0.008000 escrow 0.000000</text>
+    <text x="16" y="1643" fill="#abb2bf">  post &quot;Edge task C: cancelled before claim&quot; taskId 4 deadline 1798134062 tx 0x91f910394b1e7ed880b0518c440ff69b865d56820ac5e7ade2e11f93ecb787cc fee 5000 workerNet 995000</text>
+    <text x="16" y="1664" fill="#98c379">assert escrow after post: expected 1.000000 got 1.000000 OK</text>
+    <text x="16" y="1685" fill="#e5c07b">negative cancel by non-poster: reverted in cancelTask (MCP exposes no reason; contract cause: NotPoster)</text>
+    <text x="16" y="1706" fill="#abb2bf">  cancel taskId 4 tx 0xf43268186be054cf6568c879d8ad1367b5768020f0bc483f2dbf111e86631905 status Cancelled</text>
+    <text x="16" y="1727" fill="#98c379">assert task 4 status Cancelled (got Cancelled): OK</text>
+    <text x="16" y="1748" fill="#56b6c2">balances end: poster 9998.400000 worker 1.592000 treasury 0.008000 escrow 0.000000</text>
+    <text x="16" y="1769" fill="#98c379">assert poster delta: expected 0.000000 got 0.000000 OK</text>
+    <text x="16" y="1790" fill="#98c379">assert worker delta: expected 0.000000 got 0.000000 OK</text>
+    <text x="16" y="1811" fill="#98c379">assert treasury delta: expected 0.000000 got 0.000000 OK</text>
+    <text x="16" y="1832" fill="#98c379">assert escrow delta: expected 0.000000 got 0.000000 OK</text>
+    <text x="16" y="1853" fill="#98c379">assert conservation: expected 10000.000000 got 10000.000000 OK</text>
+    <text x="16" y="1874" fill="#61afef">scenario cancel unclaimed task (poster): PASSED</text>
+    <text x="16" y="1895" fill="#98c379" font-weight="bold">
+ALL EDGE SCENARIOS PASSED</text>
+    <text x="16" y="1916" fill="#98c379" font-weight="bold">outcome: ALL EDGE SCENARIOS PASSED</text>
+</svg>

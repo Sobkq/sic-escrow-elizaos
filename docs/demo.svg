@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="875" height="866" viewBox="0 0 875 866" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="13">
+  <rect width="875" height="866" rx="8" fill="#282c34"/>
+  <rect width="875" height="36" rx="8" fill="#21252b"/>
+  <rect y="28" width="875" height="8" fill="#21252b"/>
+  <circle cx="18" cy="18" r="6" fill="#e06c75"/>
+  <circle cx="38" cy="18" r="6" fill="#e5c07b"/>
+  <circle cx="58" cy="18" r="6" fill="#98c379"/>
+  <text x="76" y="22.5" fill="#9da5b4">npm run demo - SIC two-agent Anvil demo</text>
+    <text x="16" y="68" fill="#abb2bf">SIC two-agent Anvil demo</text>
+    <text x="16" y="89" fill="#abb2bf">date: 2026-12-21T16:39:24.658Z</text>
+    <text x="16" y="110" fill="#abb2bf">node v26.7.0; anvil Version: 1.11.0; forge Version: 1.11.0; sic-escrow-mcp@0.1.0 (pinned)</text>
+    <text x="16" y="131" fill="#abb2bf">starting fresh anvil on http://127.0.0.1:18545 (chain 31337)</text>
+    <text x="16" y="152" fill="#abb2bf">deploying upstream script/DeployLocal.s.sol (unmodified)</text>
+    <text x="16" y="173" fill="#abb2bf">deployed usdc 0x5fbdb2315678afecb367f032d93f642f64180aa3 escrow 0xe7f1725e7734ce288f8367e1bb143e90bb3f0512</text>
+    <text x="16" y="194" fill="#abb2bf">poster 0x90F79bf6EB2c4f870365E785982E1f101E93b906 (anvil #3, funded by the deploy script)</text>
+    <text x="16" y="215" fill="#abb2bf">worker 0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65 (anvil #4)</text>
+    <text x="16" y="236" fill="#abb2bf">treasury 0x70997970C51812dc3A010C7d01b50e0d17dc79C8 (anvil #1)</text>
+    <text x="16" y="257" fill="#abb2bf">starting two sic-escrow-mcp@0.1.0 servers over stdio (separate signer keys)</text>
+    <text x="16" y="278" fill="#abb2bf">chain 31337 signer poster 0x90F79bf6EB2c4f870365E785982E1f101E93b906 writesEnabled true</text>
+    <text x="16" y="299" fill="#56b6c2">balances start: poster 10000.000000 worker 0.000000 treasury 0.000000 escrow 0.000000</text>
+    <text x="16" y="320" fill="#98c379">assert poster mint: expected 10000.000000 got 10000.000000 OK</text>
+    <text x="16" y="341" fill="#98c379">assert worker start: expected 0.000000 got 0.000000 OK</text>
+    <text x="16" y="362" fill="#98c379">assert treasury start: expected 0.000000 got 0.000000 OK</text>
+    <text x="16" y="383" fill="#98c379">assert escrow start: expected 0.000000 got 0.000000 OK</text>
+    <text x="16" y="404" fill="#61afef">step post: poster -&gt; sic_post_task (open task, 1 USDC, worker claims next)</text>
+    <text x="16" y="425" fill="#abb2bf">  taskId 1 tx 0x35dd2a3efd549538a0cdf18525ab12c5e0ea1d5b340d5c19f3d2c207e7a7886e fee 5000 workerNet 995000</text>
+    <text x="16" y="446" fill="#abb2bf">negative: poster claims own task (open task, poster is the signer -&gt; PosterCannotWork)</text>
+    <text x="16" y="467" fill="#e5c07b">negative claim own task: reverted in claimTask (MCP exposes no reason; contract cause: PosterCannotWork)</text>
+    <text x="16" y="488" fill="#61afef">step claim: worker -&gt; sic_claim</text>
+    <text x="16" y="509" fill="#abb2bf">  tx 0x7930100668241927e5de21f77039d808c8392e09f0dd03f52048cd1e8c9c68e3 status Assigned</text>
+    <text x="16" y="530" fill="#abb2bf">negative: accept before submit (assigned task, poster is the signer -&gt; InvalidStatus)</text>
+    <text x="16" y="551" fill="#e5c07b">negative accept before submit: reverted in acceptTask (MCP exposes no reason; contract cause: InvalidStatus)</text>
+    <text x="16" y="572" fill="#61afef">step submit: worker -&gt; sic_submit</text>
+    <text x="16" y="593" fill="#abb2bf">  tx 0xc3437a24e08f5d09a7abd58f86a41ff6d8b60bfc8a9b0db8d09fbe236d7e4014 status Submitted</text>
+    <text x="16" y="614" fill="#61afef">step accept: poster -&gt; sic_accept</text>
+    <text x="16" y="635" fill="#abb2bf">  tx 0x4195502512d4e449f21817c805bb564700c936b1cd94f34693ab4d289483b68b status Accepted</text>
+    <text x="16" y="656" fill="#56b6c2">balances end: poster 9999.000000 worker 0.995000 treasury 0.005000 escrow 0.000000</text>
+    <text x="16" y="677" fill="#98c379">assert poster delta: expected -1.000000 got -1.000000 OK</text>
+    <text x="16" y="698" fill="#98c379">assert worker delta: expected 0.995000 got 0.995000 OK</text>
+    <text x="16" y="719" fill="#98c379">assert treasury delta: expected 0.005000 got 0.005000 OK</text>
+    <text x="16" y="740" fill="#98c379">assert escrow delta: expected 0.000000 got 0.000000 OK</text>
+    <text x="16" y="761" fill="#98c379">assert conservation: expected 10000.000000 got 10000.000000 OK</text>
+    <text x="16" y="782" fill="#98c379">assert task status accepted (got Accepted): OK</text>
+    <text x="16" y="803" fill="#98c379">assert task fee snapshot: expected 50 bps got 50 bps OK</text>
+    <text x="16" y="824" fill="#98c379" font-weight="bold">ALL ASSERTIONS PASSED</text>
+    <text x="16" y="845" fill="#98c379" font-weight="bold">outcome: ALL ASSERTIONS PASSED</text>
+</svg>
