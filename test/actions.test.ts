@@ -13,6 +13,7 @@ import { sicListTasksAction } from "../src/actions/listTasks.js";
 import { sicPreviewResolveAction } from "../src/actions/previewResolve.js";
 import { sicQuoteAction } from "../src/actions/quote.js";
 import { sicResolveDisputeAction } from "../src/actions/resolveDispute.js";
+import { sicSubmitResultAction } from "../src/actions/submitResult.js";
 import { sicPlugin } from "../src/plugin.js";
 import { message, mockCaller, mockRuntime } from "./mock.js";
 import type { HandlerOptions } from "@elizaos/core";
@@ -69,7 +70,7 @@ describe("read-only actions", { concurrency: false }, () => {
 
   test("SIC_QUOTE rejects both, none or a malformed amount without calling MCP", async () => {
     const caller = mockCaller(ok);
-    for (const parameters of [{ amount: "1", amountUsdc: "1" }, {}, { amount: "0" }, { amountUsdc: "abc" }, { amountUsdc: "0" }]) {
+    for (const parameters of [{ amount: "1", amountUsdc: "1" }, {}, { amount: "0" }, { amountUsdc: "abc" }, { amountUsdc: "0" }, { amountUsdc: "0.1234567" }]) {
       assert.equal(await sicQuoteAction.validate(mockRuntime(caller), message(""), undefined, withParams(parameters)), false, JSON.stringify(parameters));
       const result = await sicQuoteAction.handler(mockRuntime(caller), message(""), undefined, withParams(parameters));
       assert.equal(result.success, false);
@@ -77,16 +78,16 @@ describe("read-only actions", { concurrency: false }, () => {
     assert.equal(caller.calls.length, 0);
   });
 
-  test("SIC_PREVIEW_RESOLVE sends taskId and workerBps as a string", async () => {
+  test("SIC_PREVIEW_RESOLVE sends taskId and workerShareBps as the server's workerBps", async () => {
     const caller = mockCaller(ok);
-    const result = await sicPreviewResolveAction.handler(mockRuntime(caller), message(""), undefined, withParams({ taskId: "4", workerBps: "2500" }));
+    const result = await sicPreviewResolveAction.handler(mockRuntime(caller), message(""), undefined, withParams({ taskId: "4", workerShareBps: "2500" }));
     assert.equal(result.success, true);
     assert.deepEqual(caller.calls, [{ name: "sic_preview_resolve", args: { taskId: "4", workerBps: "2500" } }]);
   });
 
   test("SIC_PREVIEW_RESOLVE rejects a missing task id or out-of-range bps without calling MCP", async () => {
     const caller = mockCaller(ok);
-    for (const parameters of [{ workerBps: "5000" }, { taskId: "4" }, { taskId: "4", workerBps: "10001" }, { taskId: "4", workerBps: "abc" }]) {
+    for (const parameters of [{ workerShareBps: "5000" }, { taskId: "4" }, { taskId: "4", workerShareBps: "10001" }, { taskId: "4", workerShareBps: "abc" }]) {
       assert.equal(await sicPreviewResolveAction.validate(mockRuntime(caller), message(""), undefined, withParams(parameters)), false, JSON.stringify(parameters));
       const result = await sicPreviewResolveAction.handler(mockRuntime(caller), message(""), undefined, withParams(parameters));
       assert.equal(result.success, false);
@@ -109,6 +110,34 @@ describe("write actions", { concurrency: false }, () => {
     const result = await sicDisputeTaskAction.handler(mockRuntime(caller), message("task 2"), undefined, undefined);
     assert.equal(result.success, false);
     assert.equal(caller.calls.length, 0);
+  });
+
+  test("SIC_DISPUTE_TASK rejects a 0x reason that is not a full bytes32 hash", async () => {
+    const caller = mockCaller(ok);
+    for (const reason of ["0x1234", `0x${"zz".repeat(32)}`, "0x"]) {
+      assert.equal(await sicDisputeTaskAction.validate(mockRuntime(caller), message(""), undefined, withParams({ taskId: "2", reason })), false, reason);
+      assert.equal((await sicDisputeTaskAction.handler(mockRuntime(caller), message(""), undefined, withParams({ taskId: "2", reason }))).success, false, reason);
+    }
+    assert.equal(caller.calls.length, 0);
+    // Free text and a full 32-byte hash still pass.
+    for (const reason of ["late delivery", `0x${"ab".repeat(32)}`]) {
+      assert.equal((await sicDisputeTaskAction.handler(mockRuntime(caller), message(""), undefined, withParams({ taskId: "2", reason }))).success, true, reason);
+    }
+    assert.equal(caller.calls.length, 2);
+  });
+
+  test("SIC_SUBMIT_RESULT rejects a 0x result that is not a full bytes32 hash", async () => {
+    const caller = mockCaller(ok);
+    for (const result of ["0xdeadbeef", "0X12"]) {
+      assert.equal(await sicSubmitResultAction.validate(mockRuntime(caller), message(""), undefined, withParams({ taskId: "3", result })), false, result);
+      assert.equal((await sicSubmitResultAction.handler(mockRuntime(caller), message(""), undefined, withParams({ taskId: "3", result }))).success, false, result);
+    }
+    assert.equal(caller.calls.length, 0);
+    // Free text and a full 32-byte hash still pass.
+    for (const result of ["done", `0x${"ab".repeat(32)}`]) {
+      assert.equal((await sicSubmitResultAction.handler(mockRuntime(caller), message(""), undefined, withParams({ taskId: "3", result }))).success, true, result);
+    }
+    assert.equal(caller.calls.length, 2);
   });
 
   test("SIC_CANCEL_TASK calls sic_cancel with the taskId parameter", async () => {
@@ -184,7 +213,6 @@ describe("action map", { concurrency: false }, () => {
       reason: "late",
       worker: WORKER,
       workerShareBps: "5000",
-      workerBps: "5000",
     };
     for (const action of sicPlugin.actions ?? []) {
       const result = await action.handler(mockRuntime(null), message("task 1"), undefined, withParams(parameters));

@@ -72,7 +72,16 @@ if (!existsSync(manifestPath)) {
 const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
 const bin = typeof manifest.bin === "string" ? manifest.bin : manifest.bin?.["sic-escrow-mcp"];
 const entry = path.resolve(path.dirname(manifestPath), bin);
-const env = Object.fromEntries(Object.entries(process.env).filter(([, value]) => value !== undefined));
+// The built plugin owns the child-env policy (src/mcp.ts): the smoke must see
+// exactly what a real MCP child would, not the whole agent environment.
+let mcpChildEnv;
+try {
+  ({ mcpChildEnv } = await import("../dist/mcp.js"));
+} catch {
+  console.error("dist/mcp.js is missing: run `npm run build` before `npm run smoke:mcp`.");
+  process.exit(1);
+}
+const env = mcpChildEnv(process.env);
 const transport = new StdioClientTransport({
   command: process.env.SIC_MCP_COMMAND ?? process.execPath,
   args: splitArgs(process.env.SIC_MCP_ARGS ?? entry),

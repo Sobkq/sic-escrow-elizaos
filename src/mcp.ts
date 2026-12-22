@@ -5,6 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport, type StdioServerParameters } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { redactEnvValues } from "./guards.js";
 
 export type McpToolResult = { text: string; isError: boolean };
 
@@ -86,8 +87,9 @@ export function sicMcpEntry(): string {
 
 /**
  * Env names a child process needs to start at all (Windows system vars, POSIX
- * home/temp/locale). Everything else is dropped: the MCP server gets SIC_*
- * configuration plus this allowlist, never the agent's whole environment.
+ * home/temp/locale) plus the proxy/TLS settings a network call may need.
+ * Everything else is dropped: the MCP server gets SIC_* configuration from the
+ * explicit list below plus this allowlist, never the agent's whole environment.
  */
 const CHILD_ENV_ALLOWLIST = new Set([
   "PATH",
@@ -114,14 +116,43 @@ const CHILD_ENV_ALLOWLIST = new Set([
   "USER",
   "LOGNAME",
   "TZ",
+  // Outbound proxy and extra CA trust: needed when the RPC goes through a proxy
+  // or a private CA, and harmless to the server. NODE_TLS_REJECT_UNAUTHORIZED is
+  // deliberately absent: disabling TLS verification is never forwarded.
+  "HTTP_PROXY",
+  "HTTPS_PROXY",
+  "ALL_PROXY",
+  "NO_PROXY",
+  "NODE_EXTRA_CA_CERTS",
+  "SSL_CERT_FILE",
+  "SSL_CERT_DIR",
 ]);
 
-/** Only allowed env reaches the MCP child: SIC_* plus the system allowlist. */
+/**
+ * The exact SIC_* configuration the MCP server may see. An allowlist, not a
+ * prefix: `SIC_GITHUB_TOKEN` or any future SIC_* secret must not leak to the
+ * child just because it happens to start with SIC_.
+ */
+export const SIC_CHILD_ENV: ReadonlySet<string> = new Set([
+  "SIC_RPC_URL",
+  "SIC_PRIVATE_KEY",
+  "SIC_MAINNET",
+  "SIC_MCP_ALLOW_WRITES",
+  "SIC_MCP_MAX_TASK_USDC",
+  "SIC_MCP_MAX_TOTAL_USDC",
+  "SIC_MCP_TIMEOUT_MS",
+  "SIC_RPC_TIMEOUT_MS",
+  "SIC_SPEND_LEDGER",
+  "SIC_ESCROW_ADDRESS",
+  "SIC_USDC_ADDRESS",
+]);
+
+/** Only allowed env reaches the MCP child: the explicit SIC_* list plus the system/proxy allowlist. */
 export function mcpChildEnv(env: Record<string, string | undefined>): Record<string, string> {
   const out: Record<string, string> = {};
   for (const [name, value] of Object.entries(env)) {
     if (value === undefined) continue;
-    if (name.startsWith("SIC_") || CHILD_ENV_ALLOWLIST.has(name.toUpperCase())) out[name] = value;
+    if (SIC_CHILD_ENV.has(name) || CHILD_ENV_ALLOWLIST.has(name.toUpperCase())) out[name] = value;
   }
   return out;
 }
@@ -135,19 +166,55 @@ export function sicMcpServerParams(options: SicMcpOptions = {}): StdioServerPara
   };
 }
 
-async function connectStdio(options: SicMcpOptions): Promise<McpClientLike> {
-  const transport = new StdioClientTransport(sicMcpServerParams(options));
+/**
+ * Races a promise against a timer, so connect/listTools cannot hang the service
+ * either. The losing promise is marked handled so a late rejection is not
+ * unhandled.
+ */
+async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string, onTimeout?: () => void): Promise<T> {
+  void promise.catch(() => {});
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      onTimeout?.();
+      reject(new Error(`${label} timed out after ${timeoutMs} ms.`));
+    }, Math.max(1, timeoutMs));
+  });
+  try {
+    return await Promise.race([promise, timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Forwards one chunk of the child's stderr with secret env values redacted: a
+ * server crash trace must never print a private key or API token.
+ */
+export function redactedStderr(
+  env: NodeJS.ProcessEnv,
+  sink: (text: string) => void = (text) => process.stderr.write(text),
+): (chunk: Buffer | string) => void {
+  return (chunk) => sink(redactEnvValues(String(chunk), env));
+}
+
+async function connectStdio(options: SicMcpOptions, timeoutMs: number): Promise<McpClientLike> {
+  const env = { ...process.env, ...options.env };
+  const transport = new StdioClientTransport({ ...sicMcpServerParams(options), stderr: "pipe" });
+  transport.stderr?.on("data", redactedStderr(env));
   const client = new Client({ name: "sic-elizaos-plugin", version: "0.0.1" });
-  await client.connect(transport);
+  await withTimeout(client.connect(transport), timeoutMs, "MCP connect", () => {
+    void transport.close();
+  });
   return client;
 }
 
 export async function createStdioMcpCaller(options: SicMcpOptions = {}, deps: McpCallerDeps = {}): Promise<McpToolCaller> {
   const timeout = mcpTimeoutMs({ ...process.env, ...options.env });
-  const client = deps.connect ? await deps.connect() : await connectStdio(options);
+  const client = deps.connect ? await withTimeout(deps.connect(), timeout, "MCP connect") : await connectStdio(options, timeout);
   return {
     async listTools(): Promise<string[]> {
-      const { tools } = await client.listTools();
+      const { tools } = await withTimeout(client.listTools(), timeout, "MCP listTools");
       return tools.map((tool) => tool.name);
     },
     async callTool(name: string, args: Record<string, unknown> = {}): Promise<McpToolResult> {

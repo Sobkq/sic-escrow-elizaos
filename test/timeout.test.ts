@@ -1,13 +1,16 @@
-// Call timeout: SIC_MCP_TIMEOUT_MS (default 60 s) must reach client.callTool.
-// The client is a fake, so no server or slow stdio round trip is involved.
+// Call timeout: SIC_MCP_TIMEOUT_MS (default 60 s) must reach client.callTool,
+// connect and listTools. The client is a fake, so no server or slow stdio round
+// trip is involved.
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { describe, test } from "node:test";
 import {
   createStdioMcpCaller,
   DEFAULT_MCP_TIMEOUT_MS,
   mcpChildEnv,
   mcpTimeoutMs,
+  redactedStderr,
+  SIC_CHILD_ENV,
   sicMcpEntry,
   sicMcpServerParams,
   type McpClientLike,
@@ -48,25 +51,76 @@ describe("MCP call timeout", { concurrency: false }, () => {
     await caller.close();
   });
 
-  test("the child MCP process gets only allowed env: SIC_*, PATH and system vars", () => {
+  test("the child MCP process gets only allowed env: explicit SIC_*, PATH, proxy and TLS", () => {
     const env = mcpChildEnv({
       SIC_RPC_URL: "http://127.0.0.1:8545",
       SIC_PRIVATE_KEY: "0xkey",
+      SIC_MCP_ALLOW_WRITES: "true",
+      SIC_GITHUB_TOKEN: "ghp_secret",
+      SIC_RANDOM_SETTING: "nope",
       PATH: "/usr/bin",
       SystemRoot: "C:\\Windows",
       HOME: "/home/agent",
+      HTTPS_PROXY: "http://proxy:8080",
+      NO_PROXY: "127.0.0.1",
+      NODE_EXTRA_CA_CERTS: "C:\\certs\\ca.pem",
+      SSL_CERT_FILE: "C:\\certs\\ca.pem",
       GITHUB_TOKEN: "ghp_secret",
       AWS_SECRET_ACCESS_KEY: "aws_secret",
       RANDOM_VAR: "nope",
     });
     assert.equal(env.SIC_RPC_URL, "http://127.0.0.1:8545");
     assert.equal(env.SIC_PRIVATE_KEY, "0xkey");
+    assert.equal(env.SIC_MCP_ALLOW_WRITES, "true");
+    assert.equal(env.SIC_GITHUB_TOKEN, undefined);
+    assert.equal(env.SIC_RANDOM_SETTING, undefined);
     assert.equal(env.PATH, "/usr/bin");
     assert.equal(env.SystemRoot, "C:\\Windows");
     assert.equal(env.HOME, "/home/agent");
+    assert.equal(env.HTTPS_PROXY, "http://proxy:8080");
+    assert.equal(env.NO_PROXY, "127.0.0.1");
+    assert.equal(env.NODE_EXTRA_CA_CERTS, "C:\\certs\\ca.pem");
+    assert.equal(env.SSL_CERT_FILE, "C:\\certs\\ca.pem");
     assert.equal(env.GITHUB_TOKEN, undefined);
     assert.equal(env.AWS_SECRET_ACCESS_KEY, undefined);
     assert.equal(env.RANDOM_VAR, undefined);
+  });
+
+  test("mcp-smoke forwards the plugin's child env, never process.env", () => {
+    const smoke = readFileSync(new URL("../scripts/mcp-smoke.mjs", import.meta.url), "utf8");
+    assert.match(smoke, /mcpChildEnv/);
+    assert.doesNotMatch(smoke, /Object\.entries\(process\.env\)/);
+    assert.ok(SIC_CHILD_ENV.has("SIC_RPC_URL"));
+  });
+
+  test("connect timed out: a hanging connect fails after SIC_MCP_TIMEOUT_MS", async () => {
+    await assert.rejects(
+      () => createStdioMcpCaller({ env: { SIC_MCP_TIMEOUT_MS: "20" } }, { connect: () => new Promise<McpClientLike>(() => {}) }),
+      /connect timed out after 20 ms/,
+    );
+  });
+
+  test("listTools timed out: a hanging listTools fails after SIC_MCP_TIMEOUT_MS", async () => {
+    const client: McpClientLike = {
+      listTools: () => new Promise(() => {}),
+      async callTool() {
+        return { content: [], isError: false };
+      },
+      async close() {},
+    };
+    const caller = await createStdioMcpCaller({ env: { SIC_MCP_TIMEOUT_MS: "20" } }, { connect: async () => client });
+    await assert.rejects(() => caller.listTools(), /listTools timed out after 20 ms/);
+  });
+
+  test("child stderr is forwarded with secrets redacted", () => {
+    const key = `0x${"ab".repeat(32)}`;
+    const written: string[] = [];
+    const forward = redactedStderr({ SIC_PRIVATE_KEY: key }, (text) => written.push(text));
+    forward(`worker failed with key ${key}\n`);
+    forward(Buffer.from("plain line\n"));
+    const out = written.join("");
+    assert.equal(out, "worker failed with key [redacted]\nplain line\n");
+    assert.ok(!out.includes(key));
   });
 
   test("the default command runs the pinned local sic-escrow-mcp, never npx", () => {

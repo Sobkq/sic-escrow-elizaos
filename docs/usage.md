@@ -45,7 +45,7 @@ All 15 `sic-escrow-mcp` tools are mapped to actions (5 read, 10 write):
 | `SIC_LIST_TASKS` | `sic_list_tasks` | - | List every task id with status, amount and parties. |
 | `SIC_QUOTE` | `sic_quote` | `amount` or `amountUsdc` | Quote the protocol fee and worker net; locks nothing. |
 | `SIC_CONFIG` | `sic_config` | - | Chain, USDC, fee, caps, pause, spend limit, writes flag, signer. |
-| `SIC_PREVIEW_RESOLVE` | `sic_preview_resolve` | `taskId`, `workerBps` | Preview a dispute split before resolving. |
+| `SIC_PREVIEW_RESOLVE` | `sic_preview_resolve` | `taskId`, `workerShareBps` | Preview a dispute split before resolving. |
 | `SIC_POST_TASK` | `sic_post_task` | `spec`, `amount` or `amountUsdc`, `deadline` or `inSeconds`, optional `worker` | Lock USDC in a new task; `worker` assigns atomically. |
 | `SIC_ASSIGN_WORKER` | `sic_assign_worker` | `taskId`, `worker` | Poster assigns a specific worker to an open task. |
 | `SIC_CLAIM_TASK` | `sic_claim` | `taskId` | Claim an open task as the MCP signer. |

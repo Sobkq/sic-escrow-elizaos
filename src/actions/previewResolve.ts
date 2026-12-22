@@ -13,17 +13,19 @@ export const sicPreviewResolveAction: Action = {
   parameters: [
     taskIdParameter,
     {
-      name: "workerBps",
+      name: "workerShareBps",
       description: "Worker gross share in basis points, integer 0 to 10000 (5000 = 50%).",
       required: true,
-      schema: { type: "string" },
+      schema: { type: "number" },
     },
   ],
   validate: async (_runtime, message, _state, options) =>
-    resolveTaskId(options) !== null && parseBps(paramString(options, "workerBps")) !== null,
+    resolveTaskId(options) !== null && parseBps(paramString(options, "workerShareBps")) !== null,
   handler: async (runtime, message, _state, options): Promise<ActionResult> => {
-    const workerBps = parseBps(paramString(options, "workerBps"));
-    if (workerBps === null) return { success: false, text: "workerBps is required: an integer from 0 to 10000." };
-    return runTaskIdTool(runtime, message, options, "sic_preview_resolve", "SIC preview resolve", { workerBps: String(workerBps) });
+    const workerShareBps = parseBps(paramString(options, "workerShareBps"));
+    if (workerShareBps === null) return { success: false, text: "workerShareBps is required: an integer from 0 to 10000." };
+    // The pinned server names the preview input workerBps (a string); the action
+    // contract stays workerShareBps like SIC_RESOLVE_DISPUTE, so the agent sees one name.
+    return runTaskIdTool(runtime, message, options, "sic_preview_resolve", "SIC preview resolve", { workerBps: String(workerShareBps) });
   },
 };

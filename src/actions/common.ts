@@ -2,6 +2,7 @@
 // extraction (LLM tool-call params only - message text is never parsed) and
 // MCP result -> ActionResult mapping. Owns no client, no keys, no writes.
 import type { ActionResult, HandlerOptions, IAgentRuntime } from "@elizaos/core";
+import { parseUsdc } from "../guards.js";
 import type { McpToolCaller, McpToolResult } from "../mcp.js";
 import { SIC_MCP_SERVICE } from "../service.js";
 
@@ -69,10 +70,27 @@ export function resolveAmountArgs(options: HandlerOptions | Record<string, unkno
   if (amount && amountUsdc) return { problem: "Pass amount or amountUsdc, not both." };
   if (!amount && !amountUsdc) return { problem: "Pass amount (base units) or amountUsdc (decimal USDC)." };
   if (amount && !/^[1-9]\d*$/.test(amount)) return { problem: "amount must be a positive integer in base units." };
-  if (amountUsdc && (!/^\d+(\.\d+)?$/.test(amountUsdc) || Number(amountUsdc) <= 0)) {
-    return { problem: 'amountUsdc must be a positive decimal USDC string such as "1" or "0.5".' };
+  // Same parser as the spend guards: more than 6 decimals is rejected here too,
+  // so an amount can never quote fine and then fail the cap as malformed.
+  if (amountUsdc) {
+    const units = parseUsdc(amountUsdc);
+    if (units === null || units <= 0n) {
+      return { problem: 'amountUsdc must be a positive decimal USDC string with at most 6 decimals, such as "1" or "0.5".' };
+    }
   }
   return { args: { amount, amountUsdc } };
+}
+
+const BYTES32_HASH = /^0[xX][0-9a-fA-F]{64}$/;
+
+/**
+ * Free text passes through; anything that looks like a hash (starts with 0x)
+ * must be a full 32-byte value. A truncated hash would silently be hashed as
+ * text by the server, so it is refused instead.
+ */
+export function bytes32OrText(value: string): string | null {
+  if (/^0[xX]/.test(value)) return BYTES32_HASH.test(value) ? value : null;
+  return value;
 }
 
 /** Basis points (0-10000) from a number or numeric string; null when absent or invalid. */
