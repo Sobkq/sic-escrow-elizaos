@@ -116,6 +116,21 @@ All 15 `sic-escrow-mcp` tools are mapped to actions (5 read, 10 write):
 | `SIC_FINALIZE_TASK` | `sic_finalize` | `taskId` | After the review window: permissionless payout. |
 | `SIC_RESOLVE_DISPUTE` | `sic_resolve` | `taskId`, `workerShareBps` | Arbiter settles a dispute by worker share. |
 
+### Roles
+
+`createSicPlugin({ role })` returns the same plugin narrowed to one role; the default `sicPlugin` is `role: "all"` (15 actions). Every role keeps the 5 read actions, and the 10 write actions are assigned so an agent only sees what its job needs: `read-only` (5 actions, no writes), `worker` (8: claim, submit, dispute), `poster` (12: post, assign, accept, dispute, refund, cancel, finalize), `arbiter` (6: resolve) and `all` (15). `dispute` is shared by `worker` and `poster` because the contract lets either party open a dispute. An unknown role throws instead of falling back to every tool.
+
+```ts
+import { createSicPlugin } from "@sic/plugin-elizaos";
+
+// An agent that only claims, submits and disputes work cannot even see the payout tools.
+const workerPlugin = createSicPlugin({ role: "worker" });
+```
+
+### Call timeout
+
+Every MCP call has a timeout: 60 s by default, overridable with `SIC_MCP_TIMEOUT_MS` (milliseconds, must be a positive number; unset or invalid values fall back to 60 s). A lost MCP reply fails the action with a timeout error instead of hanging the agent.
+
 ## Security
 
 - Read-only and dry-run by default: the plugin never sets `SIC_MCP_ALLOW_WRITES`, `SIC_PRIVATE_KEY` or `SIC_MAINNET`; it only passes the environment through. Without `SIC_MCP_ALLOW_WRITES=true` and a signing key on the MCP server, write tools return a dry-run preview and send no transaction.
