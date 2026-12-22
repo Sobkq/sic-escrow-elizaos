@@ -1,0 +1,55 @@
+import { errorMessage } from "./redact.js";
+
+export type ChainIdProbe = () => Promise<number>;
+
+/** One RPC round trip never waits forever: 15 s unless the caller says otherwise. */
+export const DEFAULT_RPC_TIMEOUT_MS = 15_000;
+
+/** SIC_RPC_TIMEOUT_MS (default 15 s); unset or invalid values keep the safe default. */
+export function rpcTimeoutMs(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = env.SIC_RPC_TIMEOUT_MS?.trim();
+  if (!raw) return DEFAULT_RPC_TIMEOUT_MS;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_RPC_TIMEOUT_MS;
+}
+
+/**
+ * eth_chainId over JSON-RPC, with a timeout so a hanging endpoint cannot block a
+ * write forever. The URL is never echoed in an error: an RPC URL often embeds an
+ * API key.
+ */
+export async function rpcChainId(
+  rpcUrl: string,
+  fetchImpl: typeof fetch = fetch,
+  timeoutMs: number = DEFAULT_RPC_TIMEOUT_MS,
+): Promise<number> {
+  const signal = AbortSignal.timeout(Math.max(1, timeoutMs));
+  let response: Response;
+  try {
+    response = await fetchImpl(rpcUrl, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_chainId", params: [] }),
+      signal,
+    });
+  } catch (error) {
+    if (signal.aborted) throw new Error(`RPC request timed out after ${timeoutMs} ms.`);
+    const message = errorMessage(error).split(rpcUrl).join("[rpc]");
+    throw new Error(`RPC request failed: ${message}`);
+  }
+  if (!response.ok) throw new Error(`RPC answered HTTP ${response.status}.`);
+  const payload = (await response.json()) as { result?: unknown; error?: { message?: string } };
+  if (payload.error) throw new Error(`RPC error: ${payload.error.message ?? "unknown"}`);
+  const result = typeof payload.result === "string" ? payload.result : "";
+  if (!/^0x[0-9a-fA-F]+$/.test(result)) throw new Error("RPC returned no usable chain id.");
+  return Number.parseInt(result, 16);
+}
+
+/** Chain id probe from the environment: eth_chainId over SIC_RPC_URL. */
+export function rpcChainIdFromEnv(env: NodeJS.ProcessEnv): ChainIdProbe {
+  return () => {
+    const rpcUrl = env.SIC_RPC_URL?.trim();
+    if (!rpcUrl) throw new Error("SIC_RPC_URL is not set");
+    return rpcChainId(rpcUrl, fetch, rpcTimeoutMs(env));
+  };
+}
