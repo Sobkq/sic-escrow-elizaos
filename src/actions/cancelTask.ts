@@ -10,7 +10,7 @@ export const sicCancelTaskAction: Action = {
   description:
     "Cancel an unclaimed open SIC escrow task as the poster: the full escrow returns, no fee. Sends no transaction unless the MCP server runs with SIC_MCP_ALLOW_WRITES=true and a signing key; otherwise returns the server's dry-run preview.",
   parameters: [taskIdParameter],
-  validate: async (_runtime, message, _state, options) => resolveTaskId(message, options) !== null,
+  validate: async (_runtime, message, _state, options) => resolveTaskId(options) !== null,
   handler: async (runtime, message, _state, options): Promise<ActionResult> =>
     runTaskIdTool(runtime, message, options, "sic_cancel", "SIC cancel"),
 };

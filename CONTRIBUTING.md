@@ -34,7 +34,7 @@ npm run demo:edge
 - Keep the plugin a thin wrapper: an action resolves the `sic_mcp` service and calls exactly one MCP tool. No signing, no key handling, and never override `SIC_MCP_ALLOW_WRITES` or `SIC_MAINNET` in the plugin.
 - One focused change per pull request, Conventional Commits (`feat:`, `fix:`, `docs:`, `test:`, `chore:`).
 - Adding an action? Register it in `src/plugin.ts`, cover it with a mock-caller test, and add a row to the README action table.
-- Windows note: the demos spawn `anvil`/`forge`/`cast` and `npx` through the shell; keep paths and quoting cross-platform.
+- Windows note: the demos spawn `anvil`/`forge`/`cast` and the pinned local `sic-escrow-mcp` through the shell; keep paths and quoting cross-platform.
 
 ## Reporting security issues
 

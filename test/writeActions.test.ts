@@ -49,7 +49,7 @@ describe("SIC_POST_TASK action", { concurrency: false }, () => {
 describe("SIC_CLAIM_TASK action", { concurrency: false }, () => {
   test("claims a task by id", async () => {
     const caller = mockCaller(ok);
-    const result = await sicClaimTaskAction.handler(mockRuntime(caller), message("claim task 5"), undefined, undefined);
+    const result = await sicClaimTaskAction.handler(mockRuntime(caller), message("claim task 5"), undefined, { parameters: { taskId: "5" } });
     assert.equal(result.success, true);
     assert.deepEqual(caller.calls, [{ name: "sic_claim", args: { taskId: "5" } }]);
   });
@@ -100,7 +100,7 @@ describe("SIC_ACCEPT_TASK action", { concurrency: false }, () => {
 describe("SIC_REFUND_TASK action", { concurrency: false }, () => {
   test("refunds a task by id", async () => {
     const caller = mockCaller(ok);
-    const result = await sicRefundTaskAction.handler(mockRuntime(caller), message("refund task 2"), undefined, undefined);
+    const result = await sicRefundTaskAction.handler(mockRuntime(caller), message("refund task 2"), undefined, { parameters: { taskId: "2" } });
     assert.equal(result.success, true);
     assert.deepEqual(caller.calls, [{ name: "sic_refund", args: { taskId: "2" } }]);
   });
@@ -115,7 +115,7 @@ describe("SIC_REFUND_TASK action", { concurrency: false }, () => {
 
   test("reports an MCP tool error as failure", async () => {
     const caller = mockCaller({ text: "TaskNotExpired", isError: true });
-    const result = await sicRefundTaskAction.handler(mockRuntime(caller), message("refund task 2"), undefined, undefined);
+    const result = await sicRefundTaskAction.handler(mockRuntime(caller), message("refund task 2"), undefined, { parameters: { taskId: "2" } });
     assert.equal(result.success, false);
     assert.match(String(result.text), /TaskNotExpired/);
   });

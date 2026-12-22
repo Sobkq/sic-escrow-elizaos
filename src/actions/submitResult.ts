@@ -14,7 +14,7 @@ export const sicSubmitResultAction: Action = {
     { name: "result", description: "Result text, or a 0x bytes32 hash.", required: true, schema: { type: "string" } },
   ],
   validate: async (_runtime, message, _state, options) =>
-    resolveTaskId(message, options) !== null && paramString(options, "result") !== undefined,
+    resolveTaskId(options) !== null && paramString(options, "result") !== undefined,
   handler: async (runtime, message, _state, options): Promise<ActionResult> => {
     const result = paramString(options, "result");
     if (!result) return { success: false, text: "result is required: the work product text or a 0x bytes32 hash." };

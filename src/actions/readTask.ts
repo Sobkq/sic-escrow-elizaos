@@ -18,9 +18,9 @@ export const sicReadTaskAction: Action = {
       schema: { type: "string" },
     },
   ],
-  validate: async (_runtime, message, _state, options) => resolveTaskId(message, options) !== null,
+  validate: async (_runtime, message, _state, options) => resolveTaskId(options) !== null,
   handler: async (runtime, message, _state, options): Promise<ActionResult> => {
-    const taskId = resolveTaskId(message, options);
+    const taskId = resolveTaskId(options);
     if (!taskId) {
       return { success: false, text: "I need a task id (positive integer) to read a SIC task." };
     }

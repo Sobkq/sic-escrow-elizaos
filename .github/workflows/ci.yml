@@ -22,8 +22,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # @elizaos/core (runtime dependency) declares engines.node >= 24, so the
-        # 20/22 legs are unsupported. 24 = declared floor / oldest LTS, 26 = current LTS.
+        # @elizaos/core (peer dependency, installed for tests via devDependencies)
+        # declares engines.node >= 24, so the 20/22 legs are unsupported.
+        # 24 = declared floor / oldest LTS, 26 = current LTS.
         node: [24, 26]
     steps:
       - uses: actions/checkout@v4

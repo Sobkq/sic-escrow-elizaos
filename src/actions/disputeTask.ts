@@ -14,7 +14,7 @@ export const sicDisputeTaskAction: Action = {
     { name: "reason", description: "Dispute reason text, or a 0x bytes32 hash.", required: true, schema: { type: "string" } },
   ],
   validate: async (_runtime, message, _state, options) =>
-    resolveTaskId(message, options) !== null && paramString(options, "reason") !== undefined,
+    resolveTaskId(options) !== null && paramString(options, "reason") !== undefined,
   handler: async (runtime, message, _state, options): Promise<ActionResult> => {
     const reason = paramString(options, "reason");
     if (!reason) return { success: false, text: "reason is required: dispute text or a 0x bytes32 hash." };

@@ -20,7 +20,7 @@ export const sicPreviewResolveAction: Action = {
     },
   ],
   validate: async (_runtime, message, _state, options) =>
-    resolveTaskId(message, options) !== null && parseBps(paramString(options, "workerBps")) !== null,
+    resolveTaskId(options) !== null && parseBps(paramString(options, "workerBps")) !== null,
   handler: async (runtime, message, _state, options): Promise<ActionResult> => {
     const workerBps = parseBps(paramString(options, "workerBps"));
     if (workerBps === null) return { success: false, text: "workerBps is required: an integer from 0 to 10000." };

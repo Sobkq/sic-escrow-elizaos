@@ -13,7 +13,7 @@ const validate = sicReadTaskAction.validate;
 describe("SIC_READ_TASK action", { concurrency: false }, () => {
   test("reads a task by id through the MCP service", async () => {
     const caller = mockCaller({ text: '{"id":"7","status":"Submitted"}', isError: false });
-    const result = await handler(mockRuntime(caller), message("read task 7"), undefined, undefined);
+    const result = await handler(mockRuntime(caller), message("read task 7"), undefined, { parameters: { taskId: "7" } });
     assert.equal(result.success, true);
     assert.match(String(result.text), /Submitted/);
     assert.deepEqual(caller.calls, [{ name: "sic_read_task", args: { taskId: "7" } }]);
@@ -27,7 +27,7 @@ describe("SIC_READ_TASK action", { concurrency: false }, () => {
 
   test("rejects a missing or invalid task id without calling MCP", async () => {
     const caller = mockCaller({ text: "never", isError: false });
-    const result = await handler(mockRuntime(caller), message("read task 0"), undefined, undefined);
+    const result = await handler(mockRuntime(caller), message("read task 0"), undefined, { parameters: { taskId: "0" } });
     assert.equal(result.success, false);
     assert.equal(caller.calls.length, 0);
     assert.equal(await validate(mockRuntime(caller), message("hello"), undefined, undefined), false);
@@ -35,13 +35,13 @@ describe("SIC_READ_TASK action", { concurrency: false }, () => {
 
   test("reports an MCP tool error as failure", async () => {
     const caller = mockCaller({ text: "Set SIC_RPC_URL, SIC_ESCROW_ADDRESS, and SIC_USDC_ADDRESS.", isError: true });
-    const result = await handler(mockRuntime(caller), message("task 3"), undefined, undefined);
+    const result = await handler(mockRuntime(caller), message("task 3"), undefined, { parameters: { taskId: "3" } });
     assert.equal(result.success, false);
     assert.match(String(result.text), /SIC_RPC_URL/);
   });
 
   test("fails cleanly when the service is not registered", async () => {
-    const result = await handler(mockRuntime(null), message("task 3"), undefined, undefined);
+    const result = await handler(mockRuntime(null), message("task 3"), undefined, { parameters: { taskId: "3" } });
     assert.equal(result.success, false);
     assert.match(String(result.text), /not registered/);
   });

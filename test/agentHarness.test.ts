@@ -26,6 +26,7 @@ import {
   portInUse,
   readDeployedAddresses,
   runDemo,
+  setupSteps,
   type Balances,
   type Transcript,
 } from "../scripts/agent-harness.js";
@@ -192,6 +193,15 @@ describe("readDeployedAddresses", () => {
     assert.throws(() => readDeployedAddresses(root), /No deploy broadcast/);
     broadcast(root, [{ transactionType: "CREATE", contractName: "MockUSDC", contractAddress: USDC }]);
     assert.throws(() => readDeployedAddresses(root), /missing MockUSDC or SICEscrow/);
+  });
+});
+
+describe("setupSteps (setup:demo bootstrap)", () => {
+  test("only what is missing is bootstrapped", () => {
+    assert.deepEqual(setupSteps(true, 3), []);
+    assert.deepEqual(setupSteps(true, 0), ["forge-install"]);
+    assert.deepEqual(setupSteps(false, 0), ["clone", "forge-install"]);
+    assert.deepEqual(setupSteps(false, 2), ["clone"]);
   });
 });
 

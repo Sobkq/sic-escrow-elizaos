@@ -20,7 +20,7 @@ export const sicAssignWorkerAction: Action = {
   ],
   validate: async (_runtime, message, _state, options) => {
     const worker = paramString(options, "worker");
-    return resolveTaskId(message, options) !== null && worker !== undefined && workerAddressPattern.test(worker);
+    return resolveTaskId(options) !== null && worker !== undefined && workerAddressPattern.test(worker);
   },
   handler: async (runtime, message, _state, options): Promise<ActionResult> => {
     const worker = paramString(options, "worker");

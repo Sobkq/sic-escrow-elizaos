@@ -1,17 +1,40 @@
 // ElizaOS service owning the SIC MCP stdio client. The action reads it from
 // the runtime, so a real agent and a unit test share the same code path.
-// Every call goes through the client-side guards (allowlist, spend cap,
+// Every call goes through the client-side guards (allowlist, spend caps,
 // mainnet gate, redaction) before it reaches the MCP caller.
 import { Service, type IAgentRuntime } from "@elizaos/core";
-import { guardedCall, type GuardOptions } from "./guards.js";
+import { guardedCall, SpendTracker, type GuardOptions } from "./guards.js";
 import { createStdioMcpCaller, type McpToolCaller, type McpToolResult, type SicMcpOptions } from "./mcp.js";
 
 export const SIC_MCP_SERVICE = "sic_mcp";
 
+/**
+ * SIC_* settings from the ElizaOS character (`settings` and `settings.extra`),
+ * read through `runtime.getSetting` so the runtime keeps ownership of
+ * precedence, decryption and defaults.
+ */
+export function sicSettingsFromRuntime(runtime: IAgentRuntime): Record<string, string> {
+  const settings = (runtime.character?.settings ?? {}) as Record<string, unknown>;
+  const extra =
+    typeof settings.extra === "object" && settings.extra !== null ? (settings.extra as Record<string, unknown>) : {};
+  const keys = [...new Set([...Object.keys(settings), ...Object.keys(extra)])].filter((key) => key.startsWith("SIC_"));
+  const env: Record<string, string> = {};
+  for (const key of keys) {
+    const value = runtime.getSetting(key);
+    if (value !== null && value !== undefined && value !== "") env[key] = String(value);
+  }
+  return env;
+}
+
+/** Env for the MCP child and the guards: process env, then character SIC_* settings, then explicit options. */
+export function sicMcpEnv(runtime: IAgentRuntime, options: SicMcpOptions = {}): NodeJS.ProcessEnv {
+  return { ...process.env, ...sicSettingsFromRuntime(runtime), ...options.env };
+}
+
 export class SicMcpService extends Service {
   static serviceType = SIC_MCP_SERVICE;
   capabilityDescription =
-    "SIC USDC task escrow over MCP (stdio to `npx -y sic-escrow-mcp`). Read-only unless SIC_MCP_ALLOW_WRITES=true on the server.";
+    "SIC USDC task escrow over MCP (stdio to the pinned local sic-escrow-mcp). Read-only unless SIC_MCP_ALLOW_WRITES=true on the server.";
 
   private caller: McpToolCaller | null = null;
   private guards: GuardOptions;
@@ -19,12 +42,14 @@ export class SicMcpService extends Service {
   constructor(runtime?: IAgentRuntime, caller?: McpToolCaller, guards: GuardOptions = {}) {
     super(runtime);
     this.caller = caller ?? null;
-    this.guards = guards;
+    const env = guards.env ?? process.env;
+    this.guards = { ...guards, env, spend: guards.spend ?? new SpendTracker(env) };
   }
 
   static async start(runtime: IAgentRuntime, options: SicMcpOptions = {}): Promise<Service> {
-    const caller = await createStdioMcpCaller(options);
-    return new SicMcpService(runtime, caller, { env: { ...process.env, ...options.env } });
+    const env = sicMcpEnv(runtime, options);
+    const caller = await createStdioMcpCaller({ ...options, env });
+    return new SicMcpService(runtime, caller, { env });
   }
 
   async stop(): Promise<void> {

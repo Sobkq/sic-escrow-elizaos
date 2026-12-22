@@ -16,7 +16,7 @@ import { existsSync, readFileSync, rmSync } from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { createStdioMcpCaller, type McpToolCaller } from "../src/mcp.js";
+import { createStdioMcpCaller, sicMcpEntry, type McpToolCaller } from "../src/mcp.js";
 import { parseAnvilAccounts, type AnvilAccount } from "./anvil-accounts.js";
 import { transcriptToSvg } from "./render-svg.js";
 import { artifactsEnabled, publishArtifacts, type ArtifactFs } from "./transcript-store.js";
@@ -24,7 +24,17 @@ import { artifactsEnabled, publishArtifacts, type ArtifactFs } from "./transcrip
 export const PACKAGE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 export const REPO_ROOT = path.resolve(PACKAGE_ROOT, "../../..");
 export const UPSTREAM_ROOT = path.join(REPO_ROOT, "work", "upstream", "sic-escrow");
+export const UPSTREAM_REPO = "https://github.com/siccfo/sic-escrow";
 export const MCP_PACKAGE = "sic-escrow-mcp@0.1.0";
+
+/** Bootstrap steps for the demo prerequisites: clone the upstream checkout, install its Foundry deps. */
+export type SetupStep = "clone" | "forge-install";
+export function setupSteps(upstreamExists: boolean, libEntries: number): SetupStep[] {
+  const steps: SetupStep[] = [];
+  if (!upstreamExists) steps.push("clone");
+  if (libEntries === 0) steps.push("forge-install");
+  return steps;
+}
 
 export const USDC_DECIMALS = 6;
 export const ONE_USDC = 10n ** BigInt(USDC_DECIMALS);
@@ -99,8 +109,7 @@ function missingToolError(command: string): Error {
 
 export async function requireTool(command: string): Promise<void> {
   try {
-    if (command === "npx" && process.platform === "win32") await run("cmd", ["/c", "npx", "--version"], { timeoutMs: 20_000 });
-    else await run(command, ["--version"], { timeoutMs: 20_000 });
+    await run(command, ["--version"], { timeoutMs: 20_000 });
   } catch {
     throw missingToolError(command);
   }
@@ -365,7 +374,8 @@ export function startDemo(transcript: Transcript, options: StartOptions & { arbi
 export function startDemo(transcript: Transcript, options: StartOptions): Promise<DemoSession>;
 export async function startDemo(transcript: Transcript, options: StartOptions): Promise<DemoSession> {
   const log = transcript.log;
-  for (const tool of ["anvil", "forge", "cast", "npx"]) await requireTool(tool);
+  for (const tool of ["anvil", "forge", "cast"]) await requireTool(tool);
+  sicMcpEntry(); // the pinned local server must be installed (npm ci)
 
   const port = process.env[options.portEnv] ?? options.defaultPort;
   const rpcUrl = `http://127.0.0.1:${port}`;
@@ -449,9 +459,9 @@ export async function startDemo(transcript: Transcript, options: StartOptions): 
         ? `starting three ${MCP_PACKAGE} servers over stdio (poster, worker, arbiter keys)`
         : `starting two ${MCP_PACKAGE} servers over stdio (separate signer keys)`,
     );
-    poster = await createStdioMcpCaller({ args: ["-y", MCP_PACKAGE], env: signerEnv(actors.poster.privateKey) });
-    worker = await createStdioMcpCaller({ args: ["-y", MCP_PACKAGE], env: signerEnv(actors.worker.privateKey) });
-    if (needsArbiter) arbiter = await createStdioMcpCaller({ args: ["-y", MCP_PACKAGE], env: signerEnv(accounts[2].privateKey) });
+    poster = await createStdioMcpCaller({ env: signerEnv(actors.poster.privateKey) });
+    worker = await createStdioMcpCaller({ env: signerEnv(actors.worker.privateKey) });
+    if (needsArbiter) arbiter = await createStdioMcpCaller({ env: signerEnv(accounts[2].privateKey) });
 
     // Guard: the whole demo relies on public Anvil keys, so it must never run on a real chain.
     const chain = expectOk("sic_config", await callTool(poster, "sic_config", {}));

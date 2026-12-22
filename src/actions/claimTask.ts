@@ -10,7 +10,7 @@ export const sicClaimTaskAction: Action = {
   description:
     "Claim an open SIC escrow task by id as the MCP signer (the poster cannot claim their own task). Moves no USDC. Sends no transaction unless the MCP server runs with SIC_MCP_ALLOW_WRITES=true and a signing key; otherwise returns the server's dry-run preview.",
   parameters: [taskIdParameter],
-  validate: async (_runtime, message, _state, options) => resolveTaskId(message, options) !== null,
+  validate: async (_runtime, message, _state, options) => resolveTaskId(options) !== null,
   handler: async (runtime, message, _state, options): Promise<ActionResult> =>
     runTaskIdTool(runtime, message, options, "sic_claim", "SIC claim"),
 };

@@ -65,7 +65,7 @@ const ROLE_ACTIONS: Record<SicPluginRole, Action[]> = {
 };
 
 const DESCRIPTION =
-  "SIC USDC task escrow over MCP: all 15 sic-escrow-mcp tools as actions - read tasks/config/quotes and (opt-in) post, assign, claim, submit, accept, dispute, refund, cancel, finalize and resolve on Base or a local Anvil. Read-only/dry-run by default: writes need SIC_MCP_ALLOW_WRITES=true and a signing key on the MCP server. Client-side guards: known sic_* tools only, SIC_MCP_MAX_TASK_USDC spend cap, SIC_MAINNET gate for writes, secret redaction.";
+  "SIC USDC task escrow over MCP: all 15 sic-escrow-mcp tools as actions - read tasks/config/quotes and (opt-in) post, assign, claim, submit, accept, dispute, refund, cancel, finalize and resolve on Base or a local Anvil. Read-only/dry-run by default: writes need SIC_MCP_ALLOW_WRITES=true and a signing key on the MCP server. Client-side guards: known sic_* tools only, SIC_MCP_MAX_TASK_USDC/SIC_MCP_MAX_TOTAL_USDC spend caps, SIC_MAINNET gate for writes, secret redaction.";
 
 const ROLE_HINT: Record<Exclude<SicPluginRole, "all">, string> = {
   "read-only": "no write action",
@@ -76,7 +76,7 @@ const ROLE_HINT: Record<Exclude<SicPluginRole, "all">, string> = {
 
 function describe(role: SicPluginRole, count: number): string {
   if (role === "all") return DESCRIPTION;
-  return `SIC USDC task escrow over MCP, role "${role}" (${count} of 15 sic-escrow-mcp tools as actions): read tools plus ${ROLE_HINT[role]}. Read-only/dry-run by default: writes need SIC_MCP_ALLOW_WRITES=true and a signing key on the MCP server. Client-side guards: known sic_* tools only, SIC_MCP_MAX_TASK_USDC spend cap, SIC_MAINNET gate for writes, secret redaction.`;
+  return `SIC USDC task escrow over MCP, role "${role}" (${count} of 15 sic-escrow-mcp tools as actions): read tools plus ${ROLE_HINT[role]}. Read-only/dry-run by default: writes need SIC_MCP_ALLOW_WRITES=true and a signing key on the MCP server. Client-side guards: known sic_* tools only, SIC_MCP_MAX_TASK_USDC/SIC_MCP_MAX_TOTAL_USDC spend caps, SIC_MAINNET gate for writes, secret redaction.`;
 }
 
 export type SicPluginOptions = {

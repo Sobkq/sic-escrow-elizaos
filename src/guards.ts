@@ -2,10 +2,13 @@
 // the same rules again (spend cap, mainnet opt-in, key handling); this layer
 // makes sure a compromised or misconfigured server cannot talk the plugin into
 // an unsafe call, and that nothing secret leaves it in a message.
+import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, writeSync } from "node:fs";
+import path from "node:path";
 import type { McpToolCaller, McpToolResult } from "./mcp.js";
 
 export const USDC_DECIMALS = 6;
 export const DEFAULT_MAX_TASK_USDC = "5";
+export const DEFAULT_MAX_TOTAL_USDC = "10";
 export const BASE_MAINNET_CHAIN_ID = 8453;
 
 /** Every tool the published sic-escrow-mcp server exposes (upstream sdk/src/mcp.ts). */
@@ -50,6 +53,8 @@ export type GuardOptions = {
   env?: NodeJS.ProcessEnv;
   /** Chain id source for the mainnet gate (defaults to eth_chainId over SIC_RPC_URL). */
   chainId?: ChainIdProbe;
+  /** Running total of real sic_post_task spend (defaults to no tracking when omitted). */
+  spend?: SpendTracker;
 };
 
 function errorMessage(error: unknown): string {
@@ -85,21 +90,111 @@ export function spendCapBaseUnits(env: NodeJS.ProcessEnv = process.env): bigint 
   return parsed;
 }
 
+/** SIC_MCP_MAX_TOTAL_USDC (default 10 USDC) in base units; a malformed limit refuses every spend. */
+export function totalSpendCapBaseUnits(env: NodeJS.ProcessEnv = process.env): bigint {
+  const raw = env.SIC_MCP_MAX_TOTAL_USDC?.trim() || DEFAULT_MAX_TOTAL_USDC;
+  const parsed = parseUsdc(raw);
+  if (parsed === null) {
+    throw new Error(`SIC_MCP_MAX_TOTAL_USDC must be a decimal USDC amount such as "10", got "${raw}". Refusing to spend.`);
+  }
+  return parsed;
+}
+
+const LEDGER_AMOUNT = /^(?:0|[1-9]\d*)$/;
+
+/**
+ * Cumulative sic_post_task spend for one process. With SIC_SPEND_LEDGER set,
+ * every real post is appended to a JSONL ledger (write + fsync) and the total
+ * is re-read on start, so a restart cannot forget what was already spent. A
+ * ledger that exists but cannot be parsed refuses to spend (fail closed): an
+ * unreadable total is treated as exhausted, never as zero.
+ */
+export class SpendTracker {
+  private spent: bigint;
+  private readonly env: NodeJS.ProcessEnv;
+
+  constructor(env: NodeJS.ProcessEnv = process.env) {
+    this.env = env;
+    this.spent = this.readLedger();
+  }
+
+  get total(): bigint {
+    return this.spent;
+  }
+
+  get ledgerPath(): string | undefined {
+    return this.env.SIC_SPEND_LEDGER?.trim() || undefined;
+  }
+
+  private readLedger(): bigint {
+    const file = this.ledgerPath;
+    if (!file || !existsSync(file)) return 0n;
+    let text: string;
+    try {
+      text = readFileSync(file, "utf8");
+    } catch (error) {
+      throw new Error(`Refusing to spend: the SIC_SPEND_LEDGER ${file} cannot be read (${errorMessage(error)}). Total spend is unknown.`);
+    }
+    let total = 0n;
+    for (const [index, line] of text.split(/\r?\n/).entries()) {
+      if (line.trim() === "") continue;
+      let amount: unknown;
+      try {
+        amount = (JSON.parse(line) as { amount?: unknown }).amount;
+      } catch {
+        throw new Error(`Refusing to spend: SIC_SPEND_LEDGER ${file} line ${index + 1} is not JSON. Total spend is unknown.`);
+      }
+      if (typeof amount !== "string" || !LEDGER_AMOUNT.test(amount)) {
+        throw new Error(`Refusing to spend: SIC_SPEND_LEDGER ${file} line ${index + 1} has no valid amount. Total spend is unknown.`);
+      }
+      total += BigInt(amount);
+    }
+    return total;
+  }
+
+  /** Refuses when this call would push the running total over the cap. */
+  assertWithin(amount: bigint, env: NodeJS.ProcessEnv = this.env): void {
+    const cap = totalSpendCapBaseUnits(env);
+    if (this.spent + amount > cap) {
+      throw new Error(
+        `Refusing to post a task of ${formatUsdc(amount)} USDC: total spend ${formatUsdc(this.spent)} + ${formatUsdc(amount)} ` +
+          `would exceed SIC_MCP_MAX_TOTAL_USDC ${formatUsdc(cap)} USDC.`,
+      );
+    }
+  }
+
+  /** Records one successful, non-dry-run post; the ledger entry is durable before the total moves. */
+  record(amount: bigint): void {
+    const file = this.ledgerPath;
+    if (file) {
+      const line = `${JSON.stringify({ ts: new Date().toISOString(), tool: "sic_post_task", amount: amount.toString() })}\n`;
+      try {
+        mkdirSync(path.dirname(file), { recursive: true });
+        const fd = openSync(file, "a");
+        try {
+          writeSync(fd, line);
+          fsyncSync(fd);
+        } finally {
+          closeSync(fd);
+        }
+      } catch (error) {
+        throw new Error(
+          `Refusing to continue: the SIC_SPEND_LEDGER ${file} could not be written (${errorMessage(error)}). Total spend would be under-counted.`,
+        );
+      }
+    }
+    this.spent += amount;
+  }
+}
+
 export function assertKnownTool(name: string): void {
   if (!KNOWN_TOOLS.has(name)) {
     throw new Error(`Unknown SIC tool "${name}". This plugin only calls the ${SIC_TOOL_NAMES.length} sic-escrow-mcp tools it knows.`);
   }
 }
 
-/**
- * Spend cap for fund-locking calls: sic_post_task is the only tool that takes an
- * amount (sic_assign_worker moves no USDC). Both amount forms are checked, so a
- * call that passes both still cannot exceed the cap in either unit. An amount that
- * is present but cannot be parsed is refused (fail closed): a cap that silently
- * passes what it cannot read is no cap at all.
- */
-export function assertWithinSpendCap(name: string, args: Record<string, unknown>, env: NodeJS.ProcessEnv = process.env): void {
-  if (name !== "sic_post_task") return;
+/** Parsed amount fields of a sic_post_task call; throws on a present but malformed value. */
+function requestedAmounts(args: Record<string, unknown>): bigint[] {
   const requested: bigint[] = [];
   for (const field of ["amount", "amountUsdc"] as const) {
     const value = args[field];
@@ -116,6 +211,19 @@ export function assertWithinSpendCap(name: string, args: Record<string, unknown>
     }
     requested.push(parsed);
   }
+  return requested;
+}
+
+/**
+ * Spend cap for fund-locking calls: sic_post_task is the only tool that takes an
+ * amount (sic_assign_worker moves no USDC). Both amount forms are checked, so a
+ * call that passes both still cannot exceed the cap in either unit. An amount that
+ * is present but cannot be parsed is refused (fail closed): a cap that silently
+ * passes what it cannot read is no cap at all.
+ */
+export function assertWithinSpendCap(name: string, args: Record<string, unknown>, env: NodeJS.ProcessEnv = process.env): void {
+  if (name !== "sic_post_task") return;
+  const requested = requestedAmounts(args);
   if (requested.length === 0) return; // no amount field: nothing can be spent, the server validates the rest
   const limit = spendCapBaseUnits(env);
   const over = requested.find((units) => units > limit);
@@ -124,6 +232,15 @@ export function assertWithinSpendCap(name: string, args: Record<string, unknown>
       `Refusing to post a task of ${formatUsdc(over)} USDC (${over} base units): SIC_MCP_MAX_TASK_USDC is ${formatUsdc(limit)} USDC. ` +
         "Lower the amount or raise the limit only for a deployment you trust.",
     );
+  }
+}
+
+/** True only for an explicit `dryRun: true` JSON result; unknown text counts as a real spend. */
+function isDryRunResult(text: string): boolean {
+  try {
+    return (JSON.parse(text) as { dryRun?: unknown } | null)?.dryRun === true;
+  } catch {
+    return false;
   }
 }
 
@@ -155,19 +272,38 @@ export async function assertWriteAllowed(
   }
 }
 
+/** One RPC round trip never waits forever: 15 s unless the caller says otherwise. */
+export const DEFAULT_RPC_TIMEOUT_MS = 15_000;
+
+/** SIC_RPC_TIMEOUT_MS (default 15 s); unset or invalid values keep the safe default. */
+export function rpcTimeoutMs(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = env.SIC_RPC_TIMEOUT_MS?.trim();
+  if (!raw) return DEFAULT_RPC_TIMEOUT_MS;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_RPC_TIMEOUT_MS;
+}
+
 /**
- * eth_chainId over JSON-RPC. The URL is never echoed in an error: an RPC URL
- * often embeds an API key.
+ * eth_chainId over JSON-RPC, with a timeout so a hanging endpoint cannot block a
+ * write forever. The URL is never echoed in an error: an RPC URL often embeds an
+ * API key.
  */
-export async function rpcChainId(rpcUrl: string, fetchImpl: typeof fetch = fetch): Promise<number> {
+export async function rpcChainId(
+  rpcUrl: string,
+  fetchImpl: typeof fetch = fetch,
+  timeoutMs: number = DEFAULT_RPC_TIMEOUT_MS,
+): Promise<number> {
+  const signal = AbortSignal.timeout(Math.max(1, timeoutMs));
   let response: Response;
   try {
     response = await fetchImpl(rpcUrl, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_chainId", params: [] }),
+      signal,
     });
   } catch (error) {
+    if (signal.aborted) throw new Error(`RPC request timed out after ${timeoutMs} ms.`);
     const message = errorMessage(error).split(rpcUrl).join("[rpc]");
     throw new Error(`RPC request failed: ${message}`);
   }
@@ -184,7 +320,7 @@ export function rpcChainIdFromEnv(env: NodeJS.ProcessEnv): ChainIdProbe {
   return () => {
     const rpcUrl = env.SIC_RPC_URL?.trim();
     if (!rpcUrl) throw new Error("SIC_RPC_URL is not set");
-    return rpcChainId(rpcUrl);
+    return rpcChainId(rpcUrl, fetch, rpcTimeoutMs(env));
   };
 }
 
@@ -353,8 +489,14 @@ export async function guardedCall(
   assertKnownTool(name);
   assertWithinSpendCap(name, args, env);
   if (SIC_WRITE_TOOL_NAMES.has(name)) await assertWriteAllowed(env, options.chainId ?? rpcChainIdFromEnv(env));
+  const amounts = name === "sic_post_task" ? requestedAmounts(args) : [];
+  const spendAmount = amounts.length > 0 ? amounts.reduce((a, b) => (a > b ? a : b)) : null;
+  if (spendAmount !== null && options.spend) options.spend.assertWithin(spendAmount, env);
   try {
     const result = await caller.callTool(name, args);
+    if (spendAmount !== null && options.spend && !result.isError && !isDryRunResult(result.text)) {
+      options.spend.record(spendAmount);
+    }
     return { ...result, text: redactEnvValues(result.text, env) };
   } catch (error) {
     throw new Error(redactEnvValues(errorMessage(error), env));

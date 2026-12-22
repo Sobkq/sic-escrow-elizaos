@@ -29,7 +29,7 @@ import {
   startDemo,
 } from "./agent-harness.js";
 
-const TRANSCRIPT_PATH = path.join(PACKAGE_ROOT, "demo-transcript.log");
+const TRANSCRIPT_PATH = path.join(PACKAGE_ROOT, "logs", "demo-transcript.log");
 const SVG_PATH = path.join(PACKAGE_ROOT, "docs", "demo.svg");
 
 const SPEC = "Demo task: summarise the SIC escrow settlement in one sentence.";

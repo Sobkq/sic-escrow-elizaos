@@ -1,7 +1,7 @@
 // Shared plumbing for SIC escrow actions: service lookup, parameter
-// extraction (LLM tool-call params with a message-text fallback) and
+// extraction (LLM tool-call params only - message text is never parsed) and
 // MCP result -> ActionResult mapping. Owns no client, no keys, no writes.
-import type { ActionResult, HandlerOptions, IAgentRuntime, Memory } from "@elizaos/core";
+import type { ActionResult, HandlerOptions, IAgentRuntime } from "@elizaos/core";
 import type { McpToolCaller, McpToolResult } from "../mcp.js";
 import { SIC_MCP_SERVICE } from "../service.js";
 
@@ -25,12 +25,13 @@ export function paramString(options: HandlerOptions | Record<string, unknown> | 
   return text === "" ? undefined : text;
 }
 
-/** Positive integer task id from tool-call params, else from the message text ("task 7", "zadanie #7"). */
-export function resolveTaskId(message: Memory, options?: HandlerOptions | Record<string, unknown>): string | null {
+/**
+ * Positive integer task id from tool-call params only. Message text is never
+ * parsed: "Do NOT accept task 5" must not turn into a sic_accept call.
+ */
+export function resolveTaskId(options?: HandlerOptions | Record<string, unknown>): string | null {
   const fromParams = paramString(options, "taskId");
-  if (fromParams !== undefined && /^[1-9]\d*$/.test(fromParams)) return fromParams;
-  const match = message.content.text?.match(/\b(?:task|zadanie)\s*#?\s*([1-9]\d*)\b/i);
-  return match ? match[1] : null;
+  return fromParams !== undefined && /^[1-9]\d*$/.test(fromParams) ? fromParams : null;
 }
 
 /** Maps an MCP tool result onto an ElizaOS action result. */
@@ -113,13 +114,13 @@ export const amountUsdcParameter = {
  */
 export async function runTaskIdTool(
   runtime: IAgentRuntime,
-  message: Memory,
+  _message: unknown,
   options: HandlerOptions | Record<string, unknown> | undefined,
   tool: string,
   label: string,
   extra: Record<string, unknown> = {},
 ): Promise<ActionResult> {
-  const taskId = resolveTaskId(message, options);
+  const taskId = resolveTaskId(options);
   if (!taskId) {
     return { success: false, text: "I need a task id (positive integer) for this SIC action." };
   }

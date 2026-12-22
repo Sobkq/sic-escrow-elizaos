@@ -19,7 +19,7 @@ export const sicResolveDisputeAction: Action = {
     },
   ],
   validate: async (_runtime, message, _state, options) =>
-    resolveTaskId(message, options) !== null && parseBps(paramString(options, "workerShareBps")) !== null,
+    resolveTaskId(options) !== null && parseBps(paramString(options, "workerShareBps")) !== null,
   handler: async (runtime, message, _state, options): Promise<ActionResult> => {
     const workerShareBps = parseBps(paramString(options, "workerShareBps"));
     if (workerShareBps === null) return { success: false, text: "workerShareBps is required: an integer from 0 to 10000." };

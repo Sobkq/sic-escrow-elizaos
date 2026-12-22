@@ -39,7 +39,7 @@ import {
   type Deltas,
 } from "./agent-harness.js";
 
-const TRANSCRIPT_PATH = path.join(PACKAGE_ROOT, "demo-edge-transcript.log");
+const TRANSCRIPT_PATH = path.join(PACKAGE_ROOT, "logs", "demo-edge-transcript.log");
 const SVG_PATH = path.join(PACKAGE_ROOT, "docs", "demo-edge.svg");
 
 // Dispute resolved at 60% to the worker: mirrors SICEscrow.resolveDispute math.

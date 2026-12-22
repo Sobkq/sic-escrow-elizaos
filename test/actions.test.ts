@@ -3,6 +3,7 @@
 // No server, no chain, no keys - the MCP server keeps its own dry-run default.
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
+import { sicAcceptTaskAction } from "../src/actions/acceptTask.js";
 import { sicAssignWorkerAction } from "../src/actions/assignWorker.js";
 import { sicCancelTaskAction } from "../src/actions/cancelTask.js";
 import { sicConfigAction } from "../src/actions/config.js";
@@ -110,11 +111,19 @@ describe("write actions", { concurrency: false }, () => {
     assert.equal(caller.calls.length, 0);
   });
 
-  test("SIC_CANCEL_TASK calls sic_cancel", async () => {
+  test("SIC_CANCEL_TASK calls sic_cancel with the taskId parameter", async () => {
     const caller = mockCaller(ok);
-    const result = await sicCancelTaskAction.handler(mockRuntime(caller), message("cancel task 3"), undefined, undefined);
+    const result = await sicCancelTaskAction.handler(mockRuntime(caller), message("cancel"), undefined, withParams({ taskId: "3" }));
     assert.equal(result.success, true);
     assert.deepEqual(caller.calls, [{ name: "sic_cancel", args: { taskId: "3" } }]);
+  });
+
+  test("Do NOT accept task 5: taskId is never parsed from the message text", async () => {
+    const caller = mockCaller(ok);
+    const result = await sicAcceptTaskAction.handler(mockRuntime(caller), message("Do NOT accept task 5"), undefined, undefined);
+    assert.equal(result.success, false);
+    assert.match(String(result.text), /task id/);
+    assert.equal(caller.calls.length, 0);
   });
 
   test("SIC_FINALIZE_TASK calls sic_finalize", async () => {

@@ -208,6 +208,15 @@ describe("rpcChainId (eth_chainId over JSON-RPC)", { concurrency: false }, () =>
     await assert.rejects(() => rpcChainId("https://rpc.example", fetchImpl), /RPC error: rate limited/);
   });
 
+  test("RPC request timed out: a fetch that never answers is aborted", async () => {
+    const fetchImpl = fakeFetch((_url, init) => {
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => reject(init.signal?.reason));
+      });
+    });
+    await assert.rejects(() => rpcChainId("https://rpc.example", fetchImpl, 25), /RPC request timed out after 25 ms/);
+  });
+
   test("a malformed result is refused", async () => {
     const fetchImpl = fakeFetch(() => new Response(JSON.stringify({ result: "mainnet" }), { status: 200 }));
     await assert.rejects(() => rpcChainId("https://rpc.example", fetchImpl), /no usable chain id/);

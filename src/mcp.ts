@@ -1,5 +1,8 @@
 // Minimal MCP caller abstraction: the ElizaOS action talks to this interface,
 // so the handler can be unit-tested on a mock without spawning a server.
+import { existsSync, readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport, type StdioServerParameters } from "@modelcontextprotocol/sdk/client/stdio.js";
 
@@ -15,7 +18,7 @@ export interface McpToolCaller {
 export type SicMcpOptions = {
   command?: string;
   args?: string[];
-  env?: Record<string, string>;
+  env?: NodeJS.ProcessEnv;
 };
 
 /** One MCP call never waits forever: 60 s unless SIC_MCP_TIMEOUT_MS says otherwise. */
@@ -55,19 +58,80 @@ export type McpClientLike = {
 };
 
 export type McpCallerDeps = {
-  /** Connects a client; defaults to a stdio client for `npx -y sic-escrow-mcp`. */
+  /** Connects a client; defaults to a stdio client for the pinned local sic-escrow-mcp. */
   connect?: () => Promise<McpClientLike>;
 };
 
-/** stdio params for `npx -y sic-escrow-mcp`; env is inherited so SIC_RPC_URL etc. reach the server. */
+export const SIC_MCP_PACKAGE = "sic-escrow-mcp";
+
+const PACKAGE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+
+/**
+ * Entry point of the pinned `sic-escrow-mcp` installed in this package's
+ * node_modules (the bin from its manifest), so the plugin never fetches a
+ * floating latest version from the network at call time.
+ */
+export function sicMcpEntry(): string {
+  const manifestPath = path.join(PACKAGE_ROOT, "node_modules", SIC_MCP_PACKAGE, "package.json");
+  if (!existsSync(manifestPath)) {
+    throw new Error(`${SIC_MCP_PACKAGE} is not installed. Run npm ci in ${PACKAGE_ROOT}.`);
+  }
+  const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as { bin?: string | Record<string, string> };
+  const bin = typeof manifest.bin === "string" ? manifest.bin : manifest.bin?.[SIC_MCP_PACKAGE];
+  if (!bin) throw new Error(`${SIC_MCP_PACKAGE} declares no "${SIC_MCP_PACKAGE}" bin.`);
+  const entry = path.resolve(path.dirname(manifestPath), bin);
+  if (!existsSync(entry)) throw new Error(`${SIC_MCP_PACKAGE} entry ${entry} is missing. Run npm ci.`);
+  return entry;
+}
+
+/**
+ * Env names a child process needs to start at all (Windows system vars, POSIX
+ * home/temp/locale). Everything else is dropped: the MCP server gets SIC_*
+ * configuration plus this allowlist, never the agent's whole environment.
+ */
+const CHILD_ENV_ALLOWLIST = new Set([
+  "PATH",
+  "HOME",
+  "USERPROFILE",
+  "HOMEDRIVE",
+  "HOMEPATH",
+  "APPDATA",
+  "LOCALAPPDATA",
+  "SYSTEMROOT",
+  "WINDIR",
+  "COMSPEC",
+  "PATHEXT",
+  "TEMP",
+  "TMP",
+  "TMPDIR",
+  "NUMBER_OF_PROCESSORS",
+  "PROCESSOR_ARCHITECTURE",
+  "PROCESSOR_IDENTIFIER",
+  "OS",
+  "LANG",
+  "LC_ALL",
+  "SHELL",
+  "USER",
+  "LOGNAME",
+  "TZ",
+]);
+
+/** Only allowed env reaches the MCP child: SIC_* plus the system allowlist. */
+export function mcpChildEnv(env: Record<string, string | undefined>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [name, value] of Object.entries(env)) {
+    if (value === undefined) continue;
+    if (name.startsWith("SIC_") || CHILD_ENV_ALLOWLIST.has(name.toUpperCase())) out[name] = value;
+  }
+  return out;
+}
+
+/** stdio params for the pinned local sic-escrow-mcp over node; only allowed env is forwarded. */
 export function sicMcpServerParams(options: SicMcpOptions = {}): StdioServerParameters {
-  const env = Object.fromEntries(
-    Object.entries({ ...process.env, ...options.env }).filter((entry): entry is [string, string] => entry[1] !== undefined),
-  );
   return {
-    command: options.command ?? "npx",
-    args: options.args ?? ["-y", "sic-escrow-mcp"],
-    env,
+    command: options.command ?? process.execPath,
+    args: options.args ?? [sicMcpEntry()],
+    env: mcpChildEnv({ ...process.env, ...options.env }),
   };
 }
 

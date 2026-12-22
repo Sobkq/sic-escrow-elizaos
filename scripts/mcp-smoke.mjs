@@ -1,8 +1,9 @@
-// MCP smoke test: starts `npx -y sic-escrow-mcp` over stdio and asserts that
-// tools/list exposes exactly the 15 SIC tools (5 read + 10 write).
+// MCP smoke test: starts the pinned local `sic-escrow-mcp` over stdio and
+// asserts that tools/list exposes exactly the 15 SIC tools (5 read + 10 write).
 // Read-only: lists tools, never calls one, needs no RPC and no private key.
 // The raw output of every run is written to mcp-smoke.log next to this package.
-import { writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
@@ -33,7 +34,7 @@ export function splitArgs(input) {
   return out;
 }
 
-const logPath = fileURLToPath(new URL("../mcp-smoke.log", import.meta.url));
+const logPath = fileURLToPath(new URL("../logs/mcp-smoke.log", import.meta.url));
 const lines = [];
 const log = (line) => {
   lines.push(line);
@@ -61,10 +62,20 @@ const expected = [
   "sic_finalize",
 ];
 
+// The pinned server from node_modules (no npx, no floating latest version).
+const packageRoot = fileURLToPath(new URL("..", import.meta.url));
+const manifestPath = path.join(packageRoot, "node_modules", "sic-escrow-mcp", "package.json");
+if (!existsSync(manifestPath)) {
+  console.error(`sic-escrow-mcp is not installed (${manifestPath}); run npm ci.`);
+  process.exit(1);
+}
+const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+const bin = typeof manifest.bin === "string" ? manifest.bin : manifest.bin?.["sic-escrow-mcp"];
+const entry = path.resolve(path.dirname(manifestPath), bin);
 const env = Object.fromEntries(Object.entries(process.env).filter(([, value]) => value !== undefined));
 const transport = new StdioClientTransport({
-  command: process.env.SIC_MCP_COMMAND ?? "npx",
-  args: splitArgs(process.env.SIC_MCP_ARGS ?? "-y sic-escrow-mcp"),
+  command: process.env.SIC_MCP_COMMAND ?? process.execPath,
+  args: splitArgs(process.env.SIC_MCP_ARGS ?? entry),
   env,
   stderr: "inherit",
 });
