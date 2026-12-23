@@ -7,9 +7,9 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { describe, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import { existsSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { guardedCall } from "../../src/guards.js";
-import { SpendTracker } from "../../src/guards/spend.js";
+import { readLockOwner, releaseFileLock, restoreMovedLock, SpendTracker } from "../../src/guards/spend.js";
 import type { McpToolResult } from "../../src/mcp.js";
 import { mockCaller } from "../mock.js";
 import {
@@ -140,9 +140,36 @@ describe("I11-I12: the cross-process ledger lock", { concurrency: false }, () =>
     const lock = `${env.SIC_SPEND_LEDGER}.lock`;
     const dead = spawnSync(process.execPath, ["-e", ""]).pid; // a process that already exited
     writeFileSync(lock, `${JSON.stringify({ pid: dead, token: "crashed", ts: Date.now() })}\n`);
+    const started = Date.now();
     const reservation = await new SpendTracker(env).reserve(USDC);
+    const elapsed = Date.now() - started;
     assert.equal(reservation.amount, USDC);
     assert.equal(lockWasConsumed(existsSync(lock)), true, "the crashed holder's lock is consumed, not waited out");
+    assert.ok(elapsed < 5_000, `the dead holder is taken over at once, not after the 30 s stale age (${elapsed} ms)`);
+  });
+
+  test("I13: a live holder older than the stale age keeps the lock", async (t) => {
+    const dir = tempDir(t);
+    const env = { SIC_SPEND_LEDGER: path.join(dir, "spend.jsonl") };
+    const lock = `${env.SIC_SPEND_LEDGER}.lock`;
+    // Alive holder with an old timestamp: a suspended or very slow process.
+    // Age alone must never take the lock away from a live owner.
+    writeFileSync(lock, `${JSON.stringify({ pid: process.pid, token: "live-old", ts: Date.now() - 120_000 })}\n`);
+    let outcome: "pending" | "reserved" | "refused" = "pending";
+    const pending = new SpendTracker(env).reserve(USDC).then(
+      () => {
+        outcome = "reserved";
+      },
+      () => {
+        outcome = "refused";
+      },
+    );
+    await delay(500);
+    assert.equal(outcome, "pending", `a live holder past the stale age still blocks (got ${outcome})`);
+    assert.equal(existsSync(lock), true, "the live lock is not broken by age");
+    unlinkSync(lock);
+    await pending;
+    assert.equal(outcome, "reserved");
   });
 
   test("I12: a live holder blocks a reservation until the lock is released", async (t) => {
@@ -167,6 +194,36 @@ describe("I11-I12: the cross-process ledger lock", { concurrency: false }, () =>
     await pending;
     assert.equal(outcome, "reserved", `the reservation finishes once the lock is gone (${String(failure)})`);
     assert.equal(existsSync(lock), false, "the released lock is removed");
+  });
+
+  test("I14: restoring a moved lock never overwrites a fresh lock", (t) => {
+    const dir = tempDir(t);
+    const lock = path.join(dir, "spend.jsonl.lock");
+    const tombstone = `${lock}.moved`;
+    writeFileSync(tombstone, `${JSON.stringify({ pid: 1, token: "moved", ts: 0 })}\n`);
+    writeFileSync(lock, `${JSON.stringify({ pid: process.pid, token: "fresh", ts: Date.now() })}\n`);
+    assert.equal(restoreMovedLock(tombstone, lock), false, "a busy path is not restored onto");
+    assert.equal(readLockOwner(lock)?.token, "fresh", "the fresh lock is intact");
+  });
+
+  test("I15: release never removes a lock owned by another token", (t) => {
+    const dir = tempDir(t);
+    const lock = path.join(dir, "spend.jsonl.lock");
+    writeFileSync(lock, `${JSON.stringify({ pid: process.pid, token: "foreign", ts: Date.now() })}\n`);
+    releaseFileLock(lock, "own");
+    assert.equal(readLockOwner(lock)?.token, "foreign", "a foreign lock survives our release");
+    releaseFileLock(lock, "foreign");
+    assert.equal(existsSync(lock), false, "our own lock is released");
+  });
+
+  test("I16: a legacy lock (bare pid line) is read as pid + file mtime", (t) => {
+    const dir = tempDir(t);
+    const lock = path.join(dir, "spend.jsonl.lock");
+    writeFileSync(lock, `${process.pid}\n`);
+    const owner = readLockOwner(lock);
+    assert.equal(owner?.pid, process.pid);
+    assert.equal(owner?.token, `legacy-${process.pid}`);
+    assert.ok(owner && Math.abs(owner.ts - statSync(lock).mtimeMs) < 2, "the legacy lock has no ts: the mtime stands in");
   });
 });
 

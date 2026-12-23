@@ -26,6 +26,10 @@ npx tsx --test "test/invariants/*.test.ts"
 | I10 | Negatywna kontrola: buggy fake lamie asercje I1 | unit | regula `release` na `isError` daje predykat I1 = false, regula z kodu = true. `spend.invariants.test.ts` | green (red na base_sha) |
 | I11 | Po crashu holdera lock jest przejmowany od razu i usuwany | unit | martwy pid w locku (swiezy mtime) -> `reserve` przechodzi bez czekania na 30 s starosc, plik locka znika. `spend.invariants.test.ts` | green (red na base_sha) |
 | I12 | Zywy holder blokuje rezerwacje do zwolnienia locka | unit | lock z zywym pidem -> `reserve` czeka; po usunieciu locka konczy i nie zostawia pliku. `spend.invariants.test.ts` | green |
+| I13 | Zywy holder starszy niz prog starosci nie traci locka | unit | zywy pid + `ts` 120 s wstecz -> `reserve` czeka, plik locka zostaje; po usunieciu konczy. `spend.invariants.test.ts` | green (red na base_sha) |
+| I14 | Restore po pomylonym rename nie nadpisuje swiezego locka | unit | zajeta sciezka -> `restoreMovedLock` false, swiezy token zostaje. `spend.invariants.test.ts` | green |
+| I15 | Release zwalnia tylko wlasny lock (token) | unit | obcy token -> lock zostaje; wlasny -> znika. `spend.invariants.test.ts` | green |
+| I16 | Legacy lock (sama linia pid) czytany jako pid + mtime | unit | `owner.pid`, token `legacy-<pid>`, `ts` = mtime pliku. `spend.invariants.test.ts` | green |
 
 ## Negatywne kontrole
 
@@ -73,6 +77,11 @@ Sciezka operatora (reczna, audytowana):
 - I11/I12 domykaja stale-lock recovery race (review-0017:64-65): martwy pid = natychmiastowe przejecie
   przez atomowy `rename` + weryfikacja ownera, timeout (35 s) > starosc locka (30 s), zeby recovery
   nie bylo martwa galezia. Wersja miedzyprocesowa (2 realne procesy + zabity holder): `test/lock.test.ts`.
+- I13-I16 domykaja review 0025: zywy holder nie jest przejmowany po wieku (tylko martwy pid albo
+  nieczytelny lock z fallbackiem mtime), restore po rename uzywa `link` (nigdy nie nadpisuje),
+  release najpierw rename'uje lock i weryfikuje token na prywatnej nazwie (bez TOCTOU), legacy lock ma test.
+  Odpowiadajace mutanty semantyczne (`takeover-live-holder`, `restore-overwrites-fresh`,
+  `release-foreign`) sa w `local/tools/quality/mutate.py` i kazdy jest killed.
 - I1/I8/I9/I10 byly `red` na `base_sha` f1fefb2 (dowod w `work/handoffs/0021-qc-elizaos-invariants.md`).
 - Fix S1: `isError` = `unknown()` (kwota zostaje w limicie); `release()` tylko przy jawnym dry-runie.
 - Fix S3: blad zapisu ledgera po udanej tx dopisuje ostrzezenie do wyniku, nie rzuca.

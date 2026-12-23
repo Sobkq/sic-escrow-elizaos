@@ -2,6 +2,7 @@ import {
   closeSync,
   existsSync,
   fsyncSync,
+  linkSync,
   mkdirSync,
   openSync,
   readFileSync,
@@ -21,9 +22,9 @@ const LEDGER_KINDS = new Set(["reserve", "settle", "unknown", "release"]);
 type LedgerState = { settled: bigint; held: Map<string, bigint> };
 
 /**
- * A lock older than this belonged to a crashed process and is broken. A dead
- * holder (pid gone) is detected at once; the age is the fallback for a lock
- * file that cannot be read or whose pid was reused.
+ * A dead holder (pid gone) is detected at once. A lock older than this is
+ * broken only when its owner cannot be read: a live pid is never preempted by
+ * age (a reused pid waits out LOCK_TIMEOUT_MS and fails closed).
  */
 const LOCK_STALE_MS = 30_000;
 /**
@@ -266,8 +267,11 @@ export class SpendTracker {
   }
 }
 
-/** Reads the lock holder; undefined when the file is gone or not written yet. */
-function readLockOwner(lockPath: string): LockOwner | undefined {
+/**
+ * Reads the lock holder; undefined when the file is gone or not written yet.
+ * Internal, exported for the lock tests (not part of the plugin API).
+ */
+export function readLockOwner(lockPath: string): LockOwner | undefined {
   let text: string;
   try {
     text = readFileSync(lockPath, "utf8");
@@ -323,12 +327,9 @@ function breakStaleLock(lockPath: string, expected: LockOwner | undefined): bool
   }
   const moved = readLockOwner(tombstone);
   if (expected?.token !== moved?.token) {
-    // A fresh lock was renamed by mistake: restore it (best effort).
-    try {
-      renameSync(tombstone, lockPath);
-    } catch {
-      // a newer lock appeared: leave the tombstone rather than delete a live lock
-    }
+    // A fresh lock was renamed by mistake: put it back, but never over a lock
+    // that appeared meanwhile (rename would replace it on POSIX and Windows).
+    restoreMovedLock(tombstone, lockPath);
     return false;
   }
   try {
@@ -339,13 +340,48 @@ function breakStaleLock(lockPath: string, expected: LockOwner | undefined): bool
   return true;
 }
 
-/** Removes the lock only while we still own it; a taken-over lock is left alone. */
-function releaseFileLock(lockPath: string, token: string): void {
-  if (readLockOwner(lockPath)?.token !== token) return;
+/**
+ * Puts a lock that was renamed away back on its path, but only onto a free
+ * path: link() creates the name atomically and fails with EEXIST when a fresh
+ * lock is already there, so a live holder is never overwritten. The tombstone
+ * is left behind on a conflict rather than deleting the moved lock.
+ * Internal, exported for the lock tests (not part of the plugin API).
+ */
+export function restoreMovedLock(tombstone: string, lockPath: string): boolean {
   try {
-    unlinkSync(lockPath);
+    linkSync(tombstone, lockPath);
   } catch {
-    // already released
+    return false;
+  }
+  try {
+    unlinkSync(tombstone);
+  } catch {
+    // the restored link is what matters
+  }
+  return true;
+}
+
+/**
+ * Removes the lock only while we still own it. The file is renamed to a
+ * private name first and the owner is checked there, so the unlink can never
+ * remove a lock that another process took over in between (TOCTOU).
+ * Internal, exported for the lock tests (not part of the plugin API).
+ */
+export function releaseFileLock(lockPath: string, token: string): void {
+  const tombstone = `${lockPath}.${process.pid}.${randomUUID()}.release`;
+  try {
+    renameSync(lockPath, tombstone);
+  } catch {
+    return; // already released
+  }
+  if (readLockOwner(tombstone)?.token !== token) {
+    restoreMovedLock(tombstone, lockPath);
+    return;
+  }
+  try {
+    unlinkSync(tombstone);
+  } catch {
+    // already gone
   }
 }
 
@@ -379,7 +415,10 @@ async function acquireFileLock(lockPath: string): Promise<() => void> {
       }
     }
     const holderGone = holder !== undefined && !processAlive(holder.pid);
-    if (holderGone || holderAge > LOCK_STALE_MS) {
+    // A live holder is never broken by age alone: a suspended or slow process
+    // keeps its lock and the waiter fails closed at LOCK_TIMEOUT_MS. Age only
+    // recovers a lock that cannot be read (no owner to probe).
+    if (holderGone || (holder === undefined && holderAge > LOCK_STALE_MS)) {
       if (breakStaleLock(lockPath, holder)) continue;
     }
     if (Date.now() - started > LOCK_TIMEOUT_MS) {
