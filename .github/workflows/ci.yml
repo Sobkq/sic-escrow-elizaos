@@ -43,3 +43,19 @@ jobs:
         run: |
           npm pack --dry-run --json --ignore-scripts > pack.json
           node -e "const [p]=require('./pack.json');const names=p.files.map(f=>f.path);const required=['dist/plugin.js','dist/plugin.d.ts','README.md','LICENSE','SECURITY.md'];const missing=required.filter(n=>!names.includes(n));if(missing.length){console.error('missing from tarball: '+missing.join(', '));process.exit(1)}console.log('tarball ok: '+p.files.length+' files')"
+
+  # The package must work as an installed dependency, not only in the dev checkout:
+  # pack -> clean temp install with sic-escrow-mcp -> import -> start the MCP service.
+  # This is the job that catches a hard-coded <plugin>/node_modules path (npm hoists).
+  consumer-smoke:
+    name: Consumer smoke (pack -> install -> start)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run test:consumer

@@ -54,11 +54,11 @@ describe("total spend cap (SIC_MCP_MAX_TOTAL_USDC, default 10)", { concurrency: 
     assert.equal(spend.total, 6_000_000n);
   });
 
-  test("total spend: a failed post is not counted", async () => {
+  test("total spend: an isError post stays counted (the server may have sent it)", async () => {
     const caller = mockCaller({ text: "insufficient funds", isError: true });
     const spend = new SpendTracker({});
     await post(caller, spend, { amountUsdc: "5" });
-    assert.equal(spend.total, 0n);
+    assert.equal(spend.total, 5_000_000n);
   });
 
   test("total spend: the JSONL ledger survives a restart", async (t) => {
@@ -150,10 +150,12 @@ describe("total spend cap (SIC_MCP_MAX_TOTAL_USDC, default 10)", { concurrency: 
     assert.equal(restarted.total, 5_000_000n);
   });
 
-  test("unknown spend: a confirmed error releases the reservation", async () => {
-    const caller = mockCaller({ text: "insufficient funds", isError: true });
-    const spend = new SpendTracker({});
-    await post(caller, spend, { amountUsdc: "5" });
-    assert.equal(spend.total, 0n);
+  test("unknown spend: an isError result survives a restart (never under-counted)", async (t) => {
+    const dir = tempDir(t);
+    const env = { SIC_SPEND_LEDGER: path.join(dir, "spend.jsonl") };
+    const spend = new SpendTracker(env);
+    await post(mockCaller({ text: "receipt timeout", isError: true }), spend, { amountUsdc: "5" }, env);
+    assert.equal(spend.total, 5_000_000n);
+    assert.equal(new SpendTracker(env).total, 5_000_000n);
   });
 });

@@ -1,6 +1,6 @@
 # Usage
 
-`@sic/plugin-elizaos` exposes the 15 `sic-escrow-mcp` tools as ElizaOS actions. The MCP server owns the chain client, the dry-run default and the keys; the plugin only routes calls and adds client-side guards.
+`@sic/plugin-elizaos` exposes the 15 `sic-escrow-mcp` tools as ElizaOS actions.<!-- claim: actions-15 --> The MCP server owns the chain client, the dry-run default and the keys; the plugin only routes calls and adds client-side guards.
 
 ## Install
 
@@ -10,7 +10,7 @@ Node.js 24+ and npm, from the package root:
 npm ci
 ```
 
-`sic-escrow-mcp` is a pinned dependency (`0.1.0`): the plugin starts the copy in `node_modules` with `node`, never `npx` and never a floating latest version.
+`sic-escrow-mcp` is a pinned dependency (`0.1.0`):<!-- claim: mcp-pinned-010 --> the plugin starts the copy in `node_modules` with `node`, never `npx` and never a floating latest version.
 
 ## Configuration
 
@@ -22,9 +22,11 @@ SIC_ESCROW_ADDRESS=0xe7f1725E7734CE288F8367e1Bb143E90bb3F0512             # fres
 SIC_USDC_ADDRESS=0x5FbDB2315678afecb367f032d93F642f64180aa3               # fresh Anvil deploy
 ```
 
+<!-- claim: documented-addresses-well-formed -->
+
 The same names can be set in the ElizaOS character settings; character `SIC_*` settings are merged over `process.env` (explicit plugin options win over both) and only `SIC_*` plus a small system allowlist is forwarded to the MCP child process.
 
-Chain 8453 (Base mainnet) additionally requires `SIC_MAINNET=true`.
+Chain 8453 (Base mainnet) additionally requires `SIC_MAINNET=true`.<!-- claim: mainnet-chain-id-8453 -->
 
 ## Use from an agent
 
@@ -37,7 +39,7 @@ import { sicPlugin } from "@sic/plugin-elizaos";
 
 ## Actions
 
-All 15 `sic-escrow-mcp` tools are mapped to actions (5 read, 10 write):
+All 15 `sic-escrow-mcp` tools are mapped to actions (5 read, 10 write):<!-- claim: actions-15 --><!-- claim: read-actions-5 --><!-- claim: write-actions-10 -->
 
 | Action | MCP tool | Parameters | What it does |
 |---|---|---|---|
@@ -61,7 +63,7 @@ A `taskId` is taken only from the action parameters. The message text is never p
 
 ## Roles
 
-`createSicPlugin({ role })` returns the same plugin narrowed to one role; the default `sicPlugin` is `role: "all"` (15 actions). Every role keeps the 5 read actions, and the 10 write actions are assigned so an agent only sees what its job needs: `read-only` (5 actions, no writes), `worker` (8: claim, submit, dispute), `poster` (12: post, assign, accept, dispute, refund, cancel, finalize), `arbiter` (6: resolve) and `all` (15). `dispute` is shared by `worker` and `poster` because the contract lets either party open a dispute. An unknown role throws instead of falling back to every tool.
+`createSicPlugin({ role })` returns the same plugin narrowed to one role; the default `sicPlugin` is `role: "all"` (15 actions). Every role keeps the 5 read actions, and the 10 write actions are assigned so an agent only sees what its job needs: `read-only` (5 actions, no writes), `worker` (8: claim, submit, dispute), `poster` (12: post, assign, accept, dispute, refund, cancel, finalize), `arbiter` (6: resolve) and `all` (15). `dispute` is shared by `worker` and `poster` because the contract lets either party open a dispute. An unknown role throws instead of falling back to every tool.<!-- claim: role-action-counts -->
 
 ```ts
 import { createSicPlugin } from "@sic/plugin-elizaos";
@@ -72,7 +74,7 @@ const workerPlugin = createSicPlugin({ role: "worker" });
 
 ## Call timeout
 
-Every MCP call has a timeout: 60 s by default, overridable with `SIC_MCP_TIMEOUT_MS` (milliseconds, must be a positive number; unset or invalid values fall back to 60 s). A lost MCP reply fails the action with a timeout error instead of hanging the agent.
+Every MCP call has a timeout: 60 s by default, overridable with `SIC_MCP_TIMEOUT_MS` (milliseconds, must be a positive number; unset or invalid values fall back to 60 s).<!-- claim: mcp-timeout-60s --> A lost MCP reply fails the action with a timeout error instead of hanging the agent.
 
 ## Read-only Base mainnet check
 
@@ -84,6 +86,8 @@ SIC_ESCROW_ADDRESS=0x6a156bb17046cb941b79ac7691b242163f98a472 \
 SIC_USDC_ADDRESS=0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913 \
 npm run mainnet:check
 ```
+
+<!-- claim: documented-addresses-well-formed --><!-- claim: mainnet-addresses-truth -->
 
 Verified on 2026-12-21 against chain 8453. Excerpt of the real output:
 
@@ -100,5 +104,7 @@ sic_config:
 sic_list_tasks: 9 task(s) - ids 1, 2, 3, 4, 5, 6, 7, 8, 9
 READ-ONLY MAINNET CHECK OK: no key was used and no transaction was sent.
 ```
+
+<!-- claim: mainnet-check-output -->
 
 `SIC_MAINNET=true` is set only for the read-only child process (the MCP server requires the opt-in even to read chain 8453); it is a flag, not a key. A real mainnet round trip (a write) is not part of this check and needs an explicit user decision.

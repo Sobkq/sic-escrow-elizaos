@@ -28,7 +28,7 @@ export type SpendReservation = {
   readonly amount: bigint;
   /** Confirmed success: the reservation becomes a real spend. */
   settle(): Promise<void>;
-  /** Confirmed failure (server said no, or a dry run): the reservation is released. */
+  /** Proven no-send (an explicit dry run): the reservation is released. */
   release(): Promise<void>;
   /** Timeout, transport error or crash: the amount stays counted (never under-count). */
   unknown(): Promise<void>;

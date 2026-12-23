@@ -149,6 +149,35 @@ function isDryRunResult(text: string): boolean {
 }
 
 /**
+ * What a reservation becomes after the call returned. A dry run is the only
+ * proven no-send, so it is the only outcome that gives the amount back. An
+ * isError is ambiguous: the server also reports it after sending (receipt
+ * timeout, missing event), so the amount stays counted as unknown and a retry
+ * can never spend it twice.
+ */
+function reservationOutcome(result: McpToolResult): "release" | "unknown" | "settle" {
+  if (isDryRunResult(result.text)) return "release";
+  if (result.isError) return "unknown";
+  return "settle";
+}
+
+/**
+ * The task id a result reports, if any. For an unknown spend it is the
+ * operator's key to check whether the transaction exists before reconciling
+ * the ledger (an unknown reservation is never released automatically).
+ */
+function taskIdFromResult(text: string): string | undefined {
+  try {
+    const id = (JSON.parse(text) as { taskId?: unknown } | null)?.taskId;
+    if (typeof id === "string" && id !== "") return id;
+    if (typeof id === "number" && Number.isFinite(id)) return String(id);
+    return undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * Mainnet gate for writes: chain 8453 is allowed only with SIC_MAINNET=true.
  * A chain id that cannot be read fails closed - never send a write blind.
  */
@@ -197,11 +226,30 @@ export async function guardedCall(
   const reservation = spendAmount !== null && options.spend ? await options.spend.reserve(spendAmount, env) : null;
   try {
     const result = await caller.callTool(name, args);
+    let text = result.text;
     if (reservation) {
-      if (result.isError || isDryRunResult(result.text)) await reservation.release();
-      else await reservation.settle();
+      const outcome = reservationOutcome(result);
+      try {
+        await reservation[outcome]();
+      } catch (error) {
+        // The call already left: a bookkeeping failure must not turn a real
+        // on-chain outcome into an unlabelled failure (the agent would retry and
+        // spend twice). The reservation stays counted in memory either way.
+        text +=
+          `\n\nWARNING: the spend ledger could not record this ${outcome} (${redactEnvValues(errorMessage(error), env)}). ` +
+          "The amount stays counted against SIC_MCP_MAX_TOTAL_USDC until the ledger is fixed.";
+      }
+      if (outcome === "unknown") {
+        // Unknown is never auto-released: hand the operator the reservation id
+        // and the server's task id (when reported) to reconcile against the chain.
+        const taskId = taskIdFromResult(result.text);
+        text +=
+          `\n\nNOTE: the spend of ${formatUsdc(reservation.amount)} USDC is unknown (reservation ${reservation.id}` +
+          `${taskId === undefined ? "" : `, taskId ${taskId}`}). It stays counted against SIC_MCP_MAX_TOTAL_USDC ` +
+          "until an operator confirms no transaction exists and reconciles the ledger.";
+      }
     }
-    return { ...result, text: redactEnvValues(result.text, env) };
+    return { ...result, text: redactEnvValues(text, env) };
   } catch (error) {
     // The call may have reached the server: keep the amount counted rather
     // than let a retry spend it twice. A failed bookkeeping step must not

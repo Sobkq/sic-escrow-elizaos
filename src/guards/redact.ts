@@ -2,8 +2,12 @@ export function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-/** Env names whose values are secrets: a private key, API key, token, seed or password. */
-const SECRET_ENV_NAME = /(?:PRIVATE|SECRET|SEED|MNEMONIC|PASSWORD|PASSPHRASE|API_?KEY|ACCESS_?KEY|AUTH|TOKEN)/i;
+/**
+ * Env names whose values are secrets: a private key, API key, token, seed or password.
+ * `AUTH` counts only as a name segment, so `GIT_AUTHOR_NAME` (or `GIT_AUTHOR_EMAIL`)
+ * is not mistaken for a credential; `AUTHORIZATION` stays covered on its own.
+ */
+const SECRET_ENV_NAME = /(?:PRIVATE|SECRET|SEED|MNEMONIC|PASSWORD|PASSPHRASE|API_?KEY|ACCESS_?KEY|(?<![A-Z])AUTH(?![A-Z])|AUTHORIZATION|TOKEN)/i;
 /** Names ending like this are secret whatever the value length (a short SIC_API_KEY is still a key). */
 const SECRET_ENV_SUFFIX = /(?:_KEY|_TOKEN|_SECRET|_PRIVATE_KEY)$/i;
 /** Env names whose value is an endpoint URL; its path or query often carries an API key. */

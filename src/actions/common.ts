@@ -3,12 +3,21 @@
 // MCP result -> ActionResult mapping. Owns no client, no keys, no writes.
 import type { ActionResult, HandlerOptions, IAgentRuntime } from "@elizaos/core";
 import { parseUsdc } from "../guards.js";
-import type { McpToolCaller, McpToolResult } from "../mcp.js";
-import { SIC_MCP_SERVICE } from "../service.js";
+import type { McpToolResult } from "../mcp.js";
+import { SIC_MCP_SERVICE, type SicMcpService } from "../service.js";
+
+/**
+ * The only capability actions use from `SicMcpService`: one guarded MCP tool
+ * call. Deliberately narrower than `McpToolCaller` (no `listTools`/`close`) -
+ * the service owns the client, actions never do.
+ */
+export interface SicToolCaller {
+  callTool(name: string, args?: Record<string, unknown>): Promise<McpToolResult>;
+}
 
 /** Looks up the MCP service owned by SicMcpService; actions never spawn a client themselves. */
-export function getCaller(runtime: IAgentRuntime): McpToolCaller {
-  const service = runtime.getService(SIC_MCP_SERVICE) as McpToolCaller | null;
+export function getCaller(runtime: IAgentRuntime): SicToolCaller {
+  const service = runtime.getService<SicMcpService>(SIC_MCP_SERVICE);
   if (!service) throw new Error(`SIC MCP service is not registered (${SIC_MCP_SERVICE}).`);
   return service;
 }
@@ -43,7 +52,7 @@ export function toActionResult(result: McpToolResult, label: string): ActionResu
 
 /** Calls one SIC MCP tool and never throws: transport errors become a failed action. */
 export async function callSicTool(
-  caller: McpToolCaller,
+  caller: SicToolCaller,
   tool: string,
   args: Record<string, unknown>,
   label: string,

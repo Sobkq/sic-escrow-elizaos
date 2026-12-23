@@ -1,8 +1,8 @@
 // Minimal MCP caller abstraction: the ElizaOS action talks to this interface,
 // so the handler can be unit-tested on a mock without spawning a server.
 import { existsSync, readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport, type StdioServerParameters } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { redactEnvValues } from "./guards.js";
@@ -65,23 +65,50 @@ export type McpCallerDeps = {
 
 export const SIC_MCP_PACKAGE = "sic-escrow-mcp";
 
-const PACKAGE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const requireFromHere = createRequire(import.meta.url);
 
 /**
- * Entry point of the pinned `sic-escrow-mcp` installed in this package's
- * node_modules (the bin from its manifest), so the plugin never fetches a
- * floating latest version from the network at call time.
+ * Directory of the installed `sic-escrow-mcp`, resolved with Node's own module
+ * lookup from this file. The package is a normal dependency and npm may hoist
+ * it to the consumer's root `node_modules` (or nest it deeper), so a fixed
+ * `<plugin>/node_modules` path only works inside this repo.
+ */
+function sicMcpPackageDir(): string {
+  try {
+    return path.dirname(requireFromHere.resolve(`${SIC_MCP_PACKAGE}/package.json`));
+  } catch {
+    // Older versions may not export ./package.json: resolve the main entry and
+    // walk up to the directory that owns it.
+    let dir = path.dirname(requireFromHere.resolve(SIC_MCP_PACKAGE));
+    for (;;) {
+      if (existsSync(path.join(dir, "package.json"))) return dir;
+      const parent = path.dirname(dir);
+      if (parent === dir) throw new Error(`${SIC_MCP_PACKAGE} package root not found from ${dir}.`);
+      dir = parent;
+    }
+  }
+}
+
+/**
+ * Entry point of the pinned `sic-escrow-mcp` dependency (the bin from its
+ * manifest), so the plugin never fetches a floating latest version from the
+ * network at call time. Resolution follows the same module lookup as the
+ * plugin's own imports, so it works for any install layout.
  */
 export function sicMcpEntry(): string {
-  const manifestPath = path.join(PACKAGE_ROOT, "node_modules", SIC_MCP_PACKAGE, "package.json");
-  if (!existsSync(manifestPath)) {
-    throw new Error(`${SIC_MCP_PACKAGE} is not installed. Run npm ci in ${PACKAGE_ROOT}.`);
+  let packageDir: string;
+  try {
+    packageDir = sicMcpPackageDir();
+  } catch {
+    throw new Error(`${SIC_MCP_PACKAGE} is not installed. Run npm install ${SIC_MCP_PACKAGE}.`);
   }
-  const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as { bin?: string | Record<string, string> };
+  const manifest = JSON.parse(readFileSync(path.join(packageDir, "package.json"), "utf8")) as {
+    bin?: string | Record<string, string>;
+  };
   const bin = typeof manifest.bin === "string" ? manifest.bin : manifest.bin?.[SIC_MCP_PACKAGE];
   if (!bin) throw new Error(`${SIC_MCP_PACKAGE} declares no "${SIC_MCP_PACKAGE}" bin.`);
-  const entry = path.resolve(path.dirname(manifestPath), bin);
-  if (!existsSync(entry)) throw new Error(`${SIC_MCP_PACKAGE} entry ${entry} is missing. Run npm ci.`);
+  const entry = path.resolve(packageDir, bin);
+  if (!existsSync(entry)) throw new Error(`${SIC_MCP_PACKAGE} entry ${entry} is missing. Run npm install.`);
   return entry;
 }
 

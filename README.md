@@ -26,7 +26,9 @@ SIC_ESCROW_ADDRESS=0xe7f1725E7734CE288F8367e1Bb143E90bb3F0512             # fres
 SIC_USDC_ADDRESS=0x5FbDB2315678afecb367f032d93F642f64180aa3               # fresh Anvil deploy
 ```
 
-Chain 8453 (Base mainnet) additionally requires `SIC_MAINNET=true`. Full configuration, the actions table and role presets: [docs/usage.md](docs/usage.md).
+<!-- claim: documented-addresses-well-formed -->
+
+Chain 8453 (Base mainnet) additionally requires `SIC_MAINNET=true`.<!-- claim: mainnet-chain-id-8453 --> Full configuration, the actions table and role presets: [docs/usage.md](docs/usage.md).
 
 ## Quickstart
 
@@ -43,8 +45,8 @@ It starts a fresh Anvil, deploys the unmodified upstream `script/DeployLocal.s.s
 ## Security
 
 - Read-only and dry-run by default; writes need `SIC_MCP_ALLOW_WRITES=true` and a signing key on the MCP server.
-- Client-side guards before every MCP call: known `sic_*` tools only, `SIC_MCP_MAX_TASK_USDC` (default 5 USDC) per task, `SIC_MCP_MAX_TOTAL_USDC` (default 10 USDC) cumulative with an optional JSONL ledger (`SIC_SPEND_LEDGER`, fail-closed), Base mainnet gate for writes, secret redaction.
-- Redaction hides secret-looking env values and any 64-hex **env value** wherever they appear; an arbitrary 64-hex string in MCP output is not redacted unless it equals an env value. Full boundary and known limits: [docs/security.md](docs/security.md).
+- Client-side guards before every MCP call: known `sic_*` tools only, `SIC_MCP_MAX_TASK_USDC` (default 5 USDC) per task, `SIC_MCP_MAX_TOTAL_USDC` (default 10 USDC) cumulative with an optional JSONL ledger (`SIC_SPEND_LEDGER`, fail-closed), Base mainnet gate for writes, secret redaction.<!-- claim: max-task-default-5 --><!-- claim: max-total-default-10 -->
+- Redaction hides secret-looking env values and any 64-hex **env value** wherever they appear; an arbitrary 64-hex string in MCP output is not redacted unless it equals an env value.<!-- claim: redact-64hex-env-value --><!-- claim: redact-64hex-not-env --> Full boundary and known limits: [docs/security.md](docs/security.md).
 - Private keys live only in the MCP server environment - never in this plugin, its config, its logs or its tests.
 - The MCP child process gets only `SIC_*` variables plus a small system allowlist, never the agent's whole environment.
 
