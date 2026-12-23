@@ -9,28 +9,33 @@ import os from "node:os";
 import path from "node:path";
 import { describe, test } from "node:test";
 import {
-  FEE,
   POSTER_MINT,
   TASK_AMOUNT,
-  WORKER_NET,
   assertDeltas,
   assertNoFailures,
+  assertPinned,
   callTool,
   createTranscript,
+  encodeWord,
   expectExact,
   expectOk,
   expectRevert,
   expectTrue,
+  feeOf,
+  findRepoRoot,
   firstLine,
   fmt,
+  missingDeps,
+  parseFoundryLock,
   portInUse,
   readDeployedAddresses,
+  reasonMatches,
+  requireNode,
   runDemo,
-  setupSteps,
   type Balances,
   type Transcript,
-} from "../scripts/agent-harness.js";
-import { mockCaller } from "./mock.js";
+} from "../../scripts/agent-harness.js";
+import { mockCaller } from "../mock.js";
 
 const ARGV = ["node", "test"];
 
@@ -65,9 +70,15 @@ function quietTranscript(dir: string, argv: readonly string[] = ARGV): Transcrip
 describe("harness amounts", () => {
   test("the 1 USDC task splits into the exact contract fee and worker net", () => {
     assert.equal(TASK_AMOUNT, 1_000_000n);
-    assert.equal(FEE, 5_000n);
-    assert.equal(WORKER_NET, 995_000n);
+    assert.equal(feeOf(TASK_AMOUNT, 50n), 5_000n);
+    assert.equal(TASK_AMOUNT - feeOf(TASK_AMOUNT, 50n), 995_000n);
     assert.equal(POSTER_MINT, 10_000_000_000n);
+  });
+
+  test("feeOf follows the fee bps it is given, not a constant", () => {
+    assert.equal(feeOf(TASK_AMOUNT, 0n), 0n);
+    assert.equal(feeOf(TASK_AMOUNT, 100n), 10_000n);
+    assert.equal(feeOf(600_000n, 50n), 3_000n);
   });
 
   test("fmt renders signed USDC with fixed six decimals", () => {
@@ -118,24 +129,67 @@ describe("harness MCP helpers", () => {
     assert.equal(transcript.lines.at(-1), "negative claim own task: reverted in claimTask with PosterCannotWork");
   });
 
-  test("expectRevert accepts a revert without a decoded reason and rejects a wrong function", (t) => {
+  test("expectRevert throws when no revert reason is available", (t) => {
     const transcript = quietTranscript(tempDir(t));
-    expectRevert(
-      transcript,
-      "finalize early",
-      { text: "call failed in finalizeTask", isError: true, json: null },
-      "finalizeTask",
-      "ReviewWindowNotElapsed",
-    );
-    assert.match(transcript.lines.at(-1) ?? "", /MCP exposes no reason; contract cause: ReviewWindowNotElapsed/);
     assert.throws(
-      () => expectRevert(transcript, "n", { text: "reverted in refundTask", isError: true, json: null }, "finalizeTask", "X"),
+      () =>
+        expectRevert(
+          transcript,
+          "finalize early",
+          { text: "call failed in finalizeTask", isError: true, json: null },
+          "finalizeTask",
+          "ReviewWindowNotElapsed",
+        ),
+      /no revert reason available/,
+    );
+    assert.throws(
+      () => expectRevert(transcript, "n", { text: "reverted in refundTask", isError: true, json: null }, "finalizeTask", "X", "X"),
       /does not mention finalizeTask/,
     );
     assert.throws(
       () => expectRevert(transcript, "n", { text: "{}", isError: false, json: {} }, "finalizeTask", "X"),
       /expected a revert/,
     );
+  });
+
+  test("expectRevert accepts an independently verified reason and rejects a mismatch", (t) => {
+    const transcript = quietTranscript(tempDir(t));
+    expectRevert(
+      transcript,
+      "finalize early",
+      { text: "The contract function \"finalizeTask\" reverted.", isError: true, json: null },
+      "finalizeTask",
+      "ReviewWindowNotElapsed",
+      "ReviewWindowNotElapsed",
+    );
+    assert.equal(transcript.lines.at(-1), "negative finalize early: reverted in finalizeTask with ReviewWindowNotElapsed");
+    assert.throws(
+      () =>
+        expectRevert(
+          transcript,
+          "n",
+          { text: "The contract function \"finalizeTask\" reverted.", isError: true, json: null },
+          "finalizeTask",
+          "ReviewWindowNotElapsed",
+          "InvalidStatus(2)",
+        ),
+      /reverted with InvalidStatus\(2\), expected ReviewWindowNotElapsed/,
+    );
+  });
+
+  test("reasonMatches accepts the error name with decoded arguments", () => {
+    assert.equal(reasonMatches("InvalidStatus", "InvalidStatus"), true);
+    assert.equal(reasonMatches("InvalidStatus(2)", "InvalidStatus"), true);
+    assert.equal(reasonMatches("NotArbiter", "InvalidStatus"), false);
+    assert.equal(reasonMatches("InvalidStatus", "Invalid"), false);
+  });
+
+  test("encodeWord pads numbers left and fixed bytes right", () => {
+    assert.equal(encodeWord(1n), `${"0".repeat(63)}1`);
+    assert.equal(encodeWord("0x01"), `01${"0".repeat(62)}`);
+    assert.throws(() => encodeWord(-1n), /negative/);
+    assert.throws(() => encodeWord("12"), /0x-hex/);
+    assert.throws(() => encodeWord(`0x${"f".repeat(65)}`), /32-byte word/);
   });
 
   test("expectExact and expectTrue record failures and keep logging", (t) => {
@@ -196,12 +250,84 @@ describe("readDeployedAddresses", () => {
   });
 });
 
-describe("setupSteps (setup:demo bootstrap)", () => {
-  test("only what is missing is bootstrapped", () => {
-    assert.deepEqual(setupSteps(true, 3), []);
-    assert.deepEqual(setupSteps(true, 0), ["forge-install"]);
-    assert.deepEqual(setupSteps(false, 0), ["clone", "forge-install"]);
-    assert.deepEqual(setupSteps(false, 2), ["clone"]);
+describe("findRepoRoot (standalone vs monorepo)", () => {
+  test("a standalone clone roots at the package directory", (t) => {
+    const root = tempDir(t);
+    mkdirSync(path.join(root, ".git"));
+    assert.equal(findRepoRoot(root), root);
+  });
+
+  test("a monorepo checkout roots at the top-level checkout, not the package", (t) => {
+    const root = tempDir(t);
+    mkdirSync(path.join(root, ".git"));
+    const pkg = path.join(root, "local", "integrations", "elizaos");
+    mkdirSync(pkg, { recursive: true });
+    assert.equal(findRepoRoot(pkg), root);
+  });
+
+  test("nothing above is a checkout: fall back to the start directory", (t) => {
+    const dir = tempDir(t);
+    assert.equal(findRepoRoot(dir, () => false), dir);
+  });
+
+  test("a .git file (worktree) is a checkout marker too", (t) => {
+    const root = tempDir(t);
+    writeFileSync(path.join(root, ".git"), "gitdir: elsewhere\n");
+    const nested = path.join(root, "a", "b");
+    mkdirSync(nested, { recursive: true });
+    assert.equal(findRepoRoot(nested), root);
+  });
+});
+
+describe("setup:demo pinned dependencies", () => {
+  test("parseFoundryLock reads tag objects, revs and plain strings", () => {
+    const lock = {
+      "lib/forge-std": { tag: { name: "v1.11.0", rev: "8e40513d678f392f398620b3ef2b418648b33e89" } },
+      "lib/openzeppelin-contracts": { rev: "e4f70216d759d8e6a64144a9e1f7bbeed78e7079" },
+      "lib/other": "v2.0.1",
+    };
+    assert.deepEqual(parseFoundryLock(lock), [
+      { name: "forge-std", tag: "v1.11.0", rev: "8e40513d678f392f398620b3ef2b418648b33e89" },
+      { name: "openzeppelin-contracts", rev: "e4f70216d759d8e6a64144a9e1f7bbeed78e7079" },
+      { name: "other", tag: "v2.0.1" },
+    ]);
+  });
+
+  test("parseFoundryLock tolerates a missing or malformed lock", () => {
+    assert.deepEqual(parseFoundryLock(null), []);
+    assert.deepEqual(parseFoundryLock("nope"), []);
+    assert.deepEqual(parseFoundryLock({ "lib/x": {} }), [{ name: "x" }]);
+  });
+
+  test("missingDeps completes a partially populated lib/ instead of skipping it", (t) => {
+    const lib = path.join(tempDir(t), "lib");
+    mkdirSync(path.join(lib, "forge-std"), { recursive: true });
+    writeFileSync(path.join(lib, "forge-std", "foundry.txt"), "present");
+    mkdirSync(path.join(lib, "openzeppelin-contracts"), { recursive: true }); // present but empty
+    mkdirSync(path.join(lib, "interrupted", ".git"), { recursive: true }); // only .git: interrupted install
+    const deps = [{ name: "forge-std" }, { name: "openzeppelin-contracts" }, { name: "interrupted" }, { name: "missing" }];
+    assert.deepEqual(
+      missingDeps(lib, deps).map((dep) => dep.name),
+      ["openzeppelin-contracts", "interrupted", "missing"],
+    );
+  });
+
+  test("assertPinned enforces the locked rev, not just the tag name", () => {
+    const rev = "8e40513d678f392f398620b3ef2b418648b33e89";
+    assertPinned({ name: "forge-std", tag: "v1.11.0", rev }, `${rev}\n`);
+    assertPinned({ name: "forge-std", tag: "v1.11.0", rev }, rev.toUpperCase());
+    assertPinned({ name: "unpinned" }, "whatever");
+    assert.throws(
+      () => assertPinned({ name: "forge-std", rev }, "1111111111111111111111111111111111111111"),
+      /Foundry dependency forge-std is checked out at 1111111111111111111111111111111111111111, but foundry\.lock pins 8e40513d678f392f398620b3ef2b418648b33e89\./,
+    );
+  });
+});
+
+describe("requireNode", () => {
+  test("accepts this runtime and refuses an impossible floor", () => {
+    requireNode(24);
+    assert.throws(() => requireNode(999), /Node\.js >= 999 is required/);
   });
 });
 

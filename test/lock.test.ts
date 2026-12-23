@@ -5,7 +5,8 @@
 // taken over so the total cap still holds.
 import assert from "node:assert/strict";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import fs, { existsSync, mkdtempSync, readFileSync, rmSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { describe, test } from "node:test";
@@ -128,5 +129,139 @@ describe("cross-process ledger lock (real child processes)", { concurrency: fals
     assert.match(refused?.error ?? "", /would exceed SIC_MCP_MAX_TOTAL_USDC/, "the loser is refused by the cap, not by a lock timeout");
     assert.equal(new SpendTracker({ SIC_SPEND_LEDGER: ledger }).total, 10n * USDC, "total never exceeds the cap");
     assert.equal(existsSync(lock), false, "the crashed lock is taken over and released");
+  });
+
+  test("a crashed holder's lock is taken over in one retry, not after a stale age (< 100 ms)", async (t) => {
+    const dir = tempDir(t);
+    const env = { SIC_SPEND_LEDGER: path.join(dir, "spend.jsonl") };
+    const lock = `${env.SIC_SPEND_LEDGER}.lock`;
+    const dead = spawnSync(process.execPath, ["-e", ""]).pid;
+    writeFileSync(lock, `${JSON.stringify({ pid: dead, token: "crashed", ts: Date.now() })}\n`);
+    const started = performance.now();
+    await new SpendTracker(env).reserve(USDC);
+    const elapsed = performance.now() - started;
+    assert.ok(elapsed < 100, `the dead holder is detected by its pid, not by age (${Math.round(elapsed)} ms)`);
+    assert.equal(existsSync(lock), false, "the taken-over lock is released");
+  });
+
+  test("an unreadable lock (EACCES) is not broken by age: a live holder may own it", async (t) => {
+    const dir = tempDir(t);
+    const env = { SIC_SPEND_LEDGER: path.join(dir, "spend.jsonl") };
+    const lock = `${env.SIC_SPEND_LEDGER}.lock`;
+    writeFileSync(lock, "half-written owner\n");
+    // Older than any stale age: breaking by age would take it away at once.
+    const old = new Date(Date.now() - 120_000);
+    utimesSync(lock, old, old);
+    const realRead = fs.readFileSync;
+    fs.readFileSync = ((file: unknown, ...rest: unknown[]) => {
+      if (file === lock) throw Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
+      return (realRead as (...args: unknown[]) => unknown)(file, ...rest);
+    }) as typeof fs.readFileSync;
+    syncBuiltinESMExports();
+    let outcome: "pending" | "reserved" | "refused" = "pending";
+    const pending = new SpendTracker(env).reserve(USDC).then(
+      () => {
+        outcome = "reserved";
+      },
+      () => {
+        outcome = "refused";
+      },
+    );
+    try {
+      await delay(300);
+      assert.equal(outcome, "pending", `an unreadable lock is never broken while a holder may live (got ${outcome})`);
+      assert.equal(existsSync(lock), true, "the unreadable lock is left in place");
+    } finally {
+      fs.readFileSync = realRead;
+      syncBuiltinESMExports();
+      if (existsSync(lock)) unlinkSync(lock);
+    }
+    await pending;
+    assert.equal(outcome, "reserved", "the reservation finishes once the lock is gone");
+  });
+
+  test("clock skew: a wall clock jump does not expire the wait for a live lock", async (t) => {
+    const dir = tempDir(t);
+    const env = { SIC_SPEND_LEDGER: path.join(dir, "spend.jsonl") };
+    const lock = `${env.SIC_SPEND_LEDGER}.lock`;
+    writeFileSync(lock, `${JSON.stringify({ pid: process.pid, token: "live", ts: Date.now() })}\n`);
+    let outcome: "pending" | "reserved" | "refused" = "pending";
+    const pending = new SpendTracker(env).reserve(USDC).then(
+      () => {
+        outcome = "reserved";
+      },
+      () => {
+        outcome = "refused";
+      },
+    );
+    await delay(50); // let the wait begin: the deadline start is already recorded
+    const realNow = Date.now;
+    Date.now = () => realNow() + 40_000; // the wall clock jumps forward mid-wait
+    try {
+      await delay(300);
+      assert.equal(outcome, "pending", `a clock jump must not expire the wait (got ${outcome})`);
+    } finally {
+      Date.now = realNow;
+      unlinkSync(lock);
+    }
+    await pending;
+    assert.equal(outcome, "reserved");
+  });
+
+  test("clock skew: a backward wall clock jump does not extend the deadline", async (t) => {
+    const dir = tempDir(t);
+    const env = { SIC_SPEND_LEDGER: path.join(dir, "spend.jsonl") };
+    const lock = `${env.SIC_SPEND_LEDGER}.lock`;
+    writeFileSync(lock, `${JSON.stringify({ pid: process.pid, token: "live", ts: Date.now() })}\n`);
+    let outcome: "pending" | "reserved" | "refused" = "pending";
+    const pending = new SpendTracker(env).reserve(USDC).then(
+      () => {
+        outcome = "reserved";
+      },
+      () => {
+        outcome = "refused";
+      },
+    );
+    await delay(50); // let the wait begin: the deadline start is recorded
+    const realNow = Date.now;
+    const realPerf = performance.now;
+    Date.now = () => realNow() - 3_600_000; // the wall clock steps back an hour
+    // Meanwhile the monotonic clock passes the deadline: a real 35 s wait is not a test.
+    performance.now = () => realPerf() + 36_000;
+    try {
+      await Promise.race([pending, delay(300)]);
+      // A wall-clock deadline would now be an hour away: the wait would hang.
+      assert.equal(outcome, "refused", `a backward clock jump must not extend the deadline (got ${outcome})`);
+    } finally {
+      Date.now = realNow;
+      performance.now = realPerf;
+      if (existsSync(lock)) unlinkSync(lock);
+    }
+  });
+});
+
+// Fail-closed probes that do not need a child process: what the lock does with
+// files it cannot read or open.
+describe("lock fail-closed (unit probes)", { concurrency: false }, () => {
+  test("a lock that cannot be opened is never unlinked: it may be a live holder's", async (t) => {
+    const dir = tempDir(t);
+    const env = { SIC_SPEND_LEDGER: path.join(dir, "spend.jsonl") };
+    const lock = `${env.SIC_SPEND_LEDGER}.lock`;
+    const foreign = `${JSON.stringify({ pid: process.pid, token: "foreign", ts: Date.now() })}\n`;
+    writeFileSync(lock, foreign);
+    const realOpen = fs.openSync;
+    fs.openSync = ((file: unknown, ...rest: unknown[]) => {
+      if (file === lock) throw Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
+      return (realOpen as (...args: unknown[]) => number)(file, ...rest);
+    }) as typeof fs.openSync;
+    syncBuiltinESMExports();
+    try {
+      await assert.rejects(() => new SpendTracker(env).reserve(USDC), /could not be created/);
+    } finally {
+      fs.openSync = realOpen;
+      syncBuiltinESMExports();
+    }
+    assert.equal(existsSync(lock), true, "a failed open never removes the existing lock");
+    assert.equal(readFileSync(lock, "utf8"), foreign, "the live holder's lock is intact");
   });
 });

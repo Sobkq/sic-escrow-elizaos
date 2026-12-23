@@ -15,10 +15,8 @@
 import path from "node:path";
 import type { McpToolCaller } from "../src/mcp.js";
 import {
-  FEE,
   PACKAGE_ROOT,
   TASK_AMOUNT,
-  WORKER_NET,
   assertDeltas,
   assertNoFailures,
   balances,
@@ -29,6 +27,7 @@ import {
   expectRevert,
   expectTrue,
   feeOf,
+  revertReason,
   run,
   runDemo,
   showBalances,
@@ -37,16 +36,17 @@ import {
   type Actors,
   type Balances,
   type Deltas,
+  type RevertProbe,
+  type ToolResult,
 } from "./agent-harness.js";
 
 const TRANSCRIPT_PATH = path.join(PACKAGE_ROOT, "logs", "demo-edge-transcript.log");
 const SVG_PATH = path.join(PACKAGE_ROOT, "docs", "demo-edge.svg");
 
 // Dispute resolved at 60% to the worker: mirrors SICEscrow.resolveDispute math.
+// The fee bps is the on-chain value (ctx.feeBps), never a constant.
 const DISPUTE_SHARE_BPS = 6000n;
 const DISPUTE_WORKER_GROSS = (TASK_AMOUNT * DISPUTE_SHARE_BPS) / 10_000n; // 0.600000
-const DISPUTE_FEE = feeOf(DISPUTE_WORKER_GROSS); // 0.003000
-const DISPUTE_WORKER_NET = DISPUTE_WORKER_GROSS - DISPUTE_FEE; // 0.597000
 const DISPUTE_POSTER_REFUND = TASK_AMOUNT - DISPUTE_WORKER_GROSS; // 0.400000
 
 const EDGE_OK = "ALL EDGE SCENARIOS PASSED";
@@ -84,8 +84,27 @@ type DemoContext = {
   actors: Actors;
   callers: Callers;
   reviewWindow: bigint;
+  /** On-chain fee bps, read from the contract by the harness. */
+  feeBps: bigint;
+  /** Immutable dispute arbiter address, from sic_config. */
+  arbiter: string;
   rpcUrl: string;
 };
+
+/**
+ * Asserts the revert and its cause. The MCP only says "The contract function X
+ * reverted.", so the cause is proven by reproducing the call with cast.
+ */
+async function expectRevertVerified(
+  ctx: DemoContext,
+  label: string,
+  result: ToolResult,
+  expectedFunction: string,
+  expectedReason: string,
+  probe: RevertProbe,
+): Promise<void> {
+  expectRevert(transcript, label, result, expectedFunction, expectedReason, await revertReason(probe, ctx.escrow, ctx.rpcUrl));
+}
 
 async function readTask(caller: McpToolCaller, taskId: string): Promise<Record<string, unknown>> {
   return expectOk("sic_read_task", await callTool(caller, "sic_read_task", { taskId }));
@@ -136,21 +155,24 @@ async function scenario(ctx: DemoContext, name: string, expected: Deltas, steps:
 }
 
 async function scenarioDisputeResolve(ctx: DemoContext): Promise<void> {
+  const disputeFee = feeOf(DISPUTE_WORKER_GROSS, ctx.feeBps);
+  const disputeWorkerNet = DISPUTE_WORKER_GROSS - disputeFee;
   await scenario(
     ctx,
     "dispute -> arbiter resolve at 60%",
-    { poster: -TASK_AMOUNT + DISPUTE_POSTER_REFUND, worker: DISPUTE_WORKER_NET, treasury: DISPUTE_FEE, escrow: 0n },
+    { poster: -TASK_AMOUNT + DISPUTE_POSTER_REFUND, worker: disputeWorkerNet, treasury: disputeFee, escrow: 0n },
     async () => {
       const taskId = await postTask(ctx, "Edge task D: disputed deliverable", 3600n);
       await claimTask(ctx.callers.worker, taskId);
       await submitResult(ctx.callers.worker, taskId, "First attempt, disputed by the worker.");
 
-      expectRevert(
-        transcript,
+      await expectRevertVerified(
+        ctx,
         "resolve before dispute",
         await callTool(ctx.callers.arbiter, "sic_resolve", { taskId, workerShareBps: Number(DISPUTE_SHARE_BPS) }),
         "resolveDispute",
         "InvalidStatus",
+        { from: ctx.arbiter, signature: "resolveDispute(uint256,uint16)", args: [BigInt(taskId), DISPUTE_SHARE_BPS] },
       );
 
       const disputed = expectOk(
@@ -159,12 +181,13 @@ async function scenarioDisputeResolve(ctx: DemoContext): Promise<void> {
       );
       log(`  dispute taskId ${taskId} tx ${String(disputed.tx)} status ${String(disputed.status)}`);
 
-      expectRevert(
-        transcript,
+      await expectRevertVerified(
+        ctx,
         "resolve by non-arbiter",
         await callTool(ctx.callers.poster, "sic_resolve", { taskId, workerShareBps: Number(DISPUTE_SHARE_BPS) }),
         "resolveDispute",
         "NotArbiter",
+        { from: ctx.actors.poster.address, signature: "resolveDispute(uint256,uint16)", args: [BigInt(taskId), DISPUTE_SHARE_BPS] },
       );
 
       const preview = expectOk(
@@ -175,8 +198,8 @@ async function scenarioDisputeResolve(ctx: DemoContext): Promise<void> {
         `  preview ${DISPUTE_SHARE_BPS} bps: workerGross ${String(preview.workerGross)} fee ${String(preview.fee)} workerNet ${String(preview.workerNet)} posterRefund ${String(preview.posterRefund)}`,
       );
       expectExact(transcript, "preview workerGross", BigInt(String(preview.workerGross)), DISPUTE_WORKER_GROSS);
-      expectExact(transcript, "preview fee", BigInt(String(preview.fee)), DISPUTE_FEE);
-      expectExact(transcript, "preview workerNet", BigInt(String(preview.workerNet)), DISPUTE_WORKER_NET);
+      expectExact(transcript, "preview fee", BigInt(String(preview.fee)), disputeFee);
+      expectExact(transcript, "preview workerNet", BigInt(String(preview.workerNet)), disputeWorkerNet);
       expectExact(transcript, "preview posterRefund", BigInt(String(preview.posterRefund)), DISPUTE_POSTER_REFUND);
 
       const resolved = expectOk(
@@ -190,38 +213,43 @@ async function scenarioDisputeResolve(ctx: DemoContext): Promise<void> {
 }
 
 async function scenarioFinalize(ctx: DemoContext): Promise<void> {
+  const fee = feeOf(TASK_AMOUNT, ctx.feeBps);
   await scenario(
     ctx,
     "finalize after review window (poster never accepts)",
-    { poster: -TASK_AMOUNT, worker: WORKER_NET, treasury: FEE, escrow: 0n },
+    { poster: -TASK_AMOUNT, worker: TASK_AMOUNT - fee, treasury: fee, escrow: 0n },
     async () => {
       const taskId = await postTask(ctx, "Edge task F: silent poster", 3600n);
       await claimTask(ctx.callers.worker, taskId);
       await submitResult(ctx.callers.worker, taskId, "Delivered; the poster goes silent.");
 
-      expectRevert(
-        transcript,
+      await expectRevertVerified(
+        ctx,
         "finalize before review window",
         await callTool(ctx.callers.poster, "sic_finalize", { taskId }),
         "finalizeTask",
         "ReviewWindowNotElapsed",
+        { from: ctx.actors.poster.address, signature: "finalizeTask(uint256)", args: [BigInt(taskId)] },
       );
-      expectRevert(
-        transcript,
+      await expectRevertVerified(
+        ctx,
         "refund while submitted",
         await callTool(ctx.callers.poster, "sic_refund", { taskId }),
         "refundTask",
         "NotRefundable",
+        { from: ctx.actors.poster.address, signature: "refundTask(uint256)", args: [BigInt(taskId)] },
       );
 
       await increaseTime(ctx.rpcUrl, ctx.reviewWindow + 1n);
 
-      expectRevert(
-        transcript,
+      await expectRevertVerified(
+        ctx,
         "dispute after review window",
         await callTool(ctx.callers.poster, "sic_dispute", { taskId, reason: "Too late to dispute." }),
         "disputeTask",
         "ReviewWindowElapsed",
+        // Any non-zero bytes32 reason hash reaches the review-window check.
+        { from: ctx.actors.poster.address, signature: "disputeTask(uint256,bytes32)", args: [BigInt(taskId), "0x01"] },
       );
 
       const finalized = expectOk("sic_finalize", await callTool(ctx.callers.poster, "sic_finalize", { taskId }));
@@ -239,12 +267,13 @@ async function scenarioRefund(ctx: DemoContext): Promise<void> {
     async (start) => {
       const taskId = await postTask(ctx, "Edge task R: nobody claims", 60n);
       expectExact(transcript, "escrow after post", await usdcBalance(ctx.usdc, ctx.escrow, ctx.rpcUrl), start.escrow + TASK_AMOUNT);
-      expectRevert(
-        transcript,
+      await expectRevertVerified(
+        ctx,
         "refund before deadline",
         await callTool(ctx.callers.poster, "sic_refund", { taskId }),
         "refundTask",
         "DeadlineNotReached",
+        { from: ctx.actors.poster.address, signature: "refundTask(uint256)", args: [BigInt(taskId)] },
       );
       await increaseTime(ctx.rpcUrl, 61n);
       const refunded = expectOk("sic_refund", await callTool(ctx.callers.poster, "sic_refund", { taskId }));
@@ -262,12 +291,13 @@ async function scenarioCancel(ctx: DemoContext): Promise<void> {
     async (start) => {
       const taskId = await postTask(ctx, "Edge task C: cancelled before claim", 3600n);
       expectExact(transcript, "escrow after post", await usdcBalance(ctx.usdc, ctx.escrow, ctx.rpcUrl), start.escrow + TASK_AMOUNT);
-      expectRevert(
-        transcript,
+      await expectRevertVerified(
+        ctx,
         "cancel by non-poster",
         await callTool(ctx.callers.worker, "sic_cancel", { taskId }),
         "cancelTask",
         "NotPoster",
+        { from: ctx.actors.worker.address, signature: "cancelTask(uint256)", args: [BigInt(taskId)] },
       );
       const cancelled = expectOk("sic_cancel", await callTool(ctx.callers.poster, "sic_cancel", { taskId }));
       log(`  cancel taskId ${taskId} tx ${String(cancelled.tx)} status ${String(cancelled.status)}`);
@@ -291,6 +321,8 @@ await runDemo(transcript, async () => {
       actors: session.actors,
       callers: { poster: session.callers.poster, worker: session.callers.worker, arbiter: session.callers.arbiter },
       reviewWindow: session.reviewWindow,
+      feeBps: session.feeBps,
+      arbiter: session.arbiter,
       rpcUrl: session.rpcUrl,
     };
 

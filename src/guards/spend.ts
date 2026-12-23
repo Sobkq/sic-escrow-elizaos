@@ -1,6 +1,7 @@
 import {
   closeSync,
   existsSync,
+  fstatSync,
   fsyncSync,
   linkSync,
   mkdirSync,
@@ -8,6 +9,7 @@ import {
   readFileSync,
   renameSync,
   statSync,
+  truncateSync,
   unlinkSync,
   writeSync,
 } from "node:fs";
@@ -22,17 +24,12 @@ const LEDGER_KINDS = new Set(["reserve", "settle", "unknown", "release"]);
 type LedgerState = { settled: bigint; held: Map<string, bigint> };
 
 /**
- * A dead holder (pid gone) is detected at once. A lock older than this is
- * broken only when its owner cannot be read: a live pid is never preempted by
- * age (a reused pid waits out LOCK_TIMEOUT_MS and fails closed).
+ * A dead holder (pid gone) is detected at once. An unreadable lock is never
+ * broken by age: a live holder may own it (EPERM/EACCES, IO error, a
+ * half-written owner), so the waiter fails closed at LOCK_TIMEOUT_MS instead.
+ * Age only ever appears in the error message.
  */
-const LOCK_STALE_MS = 30_000;
-/**
- * Wait deadline, kept above LOCK_STALE_MS: with a shorter timeout a waiter
- * would refuse before the stale lock it is waiting for could ever be broken
- * (review-0017: the 10 s timeout vs the 30 s staleness was a dead branch).
- */
-const LOCK_TIMEOUT_MS = LOCK_STALE_MS + 5_000;
+const LOCK_TIMEOUT_MS = 35_000;
 const LOCK_RETRY_MS = 10;
 
 /**
@@ -44,6 +41,20 @@ type LockOwner = { pid: number; token: string; ts: number };
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
+ * Writes every byte or throws: a short write (disk full, interrupted syscall)
+ * is completed in a loop instead of being fsynced as a torn line.
+ */
+function writeAllSync(fd: number, text: string): void {
+  const bytes = Buffer.from(text, "utf8");
+  let offset = 0;
+  while (offset < bytes.length) {
+    const written = writeSync(fd, bytes, offset, bytes.length - offset);
+    if (written <= 0) throw new Error(`the write made no progress (${offset}/${bytes.length} bytes)`);
+    offset += written;
+  }
 }
 
 /**
@@ -136,11 +147,14 @@ export class SpendTracker {
         throw new Error(`Refusing to spend: SIC_SPEND_LEDGER ${file} line ${index + 1} has no valid amount. Total spend is unknown.`);
       }
       const units = BigInt(amount);
-      const kind = entry.kind === undefined ? "spend" : entry.kind;
-      if (kind === "spend") {
+      // A line with no kind is a legacy spend. An explicit kind must be a
+      // reservation event: a hand-written "kind":"spend" skips the id and the
+      // reservation bookkeeping, so it is an injection vector, not a format.
+      if (entry.kind === undefined) {
         settled.value += units;
         continue;
       }
+      const kind = entry.kind;
       if (typeof kind !== "string" || !LEDGER_KINDS.has(kind)) {
         throw new Error(`Refusing to spend: SIC_SPEND_LEDGER ${file} line ${index + 1} has an unknown kind. Total spend is unknown.`);
       }
@@ -168,6 +182,11 @@ export class SpendTracker {
   private refresh(): void {
     try {
       this.load(this.readLedger());
+      // A successful re-read proves the ledger is intact again, so the flag is
+      // cleared and a retried settle/release can proceed. reserve does not get
+      // this second chance: it refuses while degraded, without re-reading.
+      this.isDegraded = false;
+      this.degradedReason = "";
     } catch (error) {
       this.isDegraded = true;
       this.degradedReason = errorMessage(error);
@@ -206,18 +225,39 @@ export class SpendTracker {
     const file = this.ledgerPath;
     if (!file) return;
     const line = `${JSON.stringify({ ts: new Date().toISOString(), tool: "sic_post_task", ...entry, amount: entry.amount.toString() })}\n`;
+    const bytes = Buffer.from(line, "utf8");
+    let fd: number | undefined;
     try {
-      const fd = openSync(file, "a");
+      fd = openSync(file, "a");
+      const size = fstatSync(fd).size;
       try {
-        writeSync(fd, line);
+        // Every byte is checked: a short write that is fsynced anyway would
+        // leave a torn JSONL line and make the whole ledger unreadable.
+        let offset = 0;
+        while (offset < bytes.length) {
+          const written = writeSync(fd, bytes, offset, bytes.length - offset);
+          if (written <= 0) throw new Error(`the ledger write made no progress (${offset}/${bytes.length} bytes)`);
+          offset += written;
+        }
         fsyncSync(fd);
-      } finally {
-        closeSync(fd);
+      } catch (error) {
+        // Roll the partial line back: a failed append must not corrupt the
+        // ledger that the in-memory total still agrees with. Path-based
+        // truncate: ftruncate on an O_APPEND fd is EPERM on Windows.
+        try {
+          truncateSync(file, size);
+          fsyncSync(fd);
+        } catch {
+          // the truncate failed too: the next read fails closed on the torn line
+        }
+        throw error;
       }
     } catch (error) {
       throw new Error(
         `Refusing to continue: the SIC_SPEND_LEDGER ${file} could not be written (${errorMessage(error)}). Total spend would be under-counted.`,
       );
+    } finally {
+      if (fd !== undefined) closeSync(fd);
     }
   }
 
@@ -254,7 +294,6 @@ export class SpendTracker {
     const finish = (kind: "settle" | "release" | "unknown"): Promise<void> =>
       this.exclusive(async () => {
         if (finalized) throw new Error(`Spend reservation ${id} is already finalized.`);
-        finalized = true;
         await this.withLedgerLock(() => {
           if (this.ledgerPath) this.refresh();
           if (this.held.get(id) !== amount) throw new Error(`Spend reservation ${id} is no longer in the ledger.`);
@@ -262,6 +301,12 @@ export class SpendTracker {
           this.held.delete(id);
           if (kind !== "release") this.settled += amount;
         });
+        // Only a durable outcome finalizes: a settle/release that failed before
+        // its line became durable can be retried once the ledger is repaired,
+        // instead of stranding the reservation (and silently dropping it on the
+        // next restart). A retry after a half-visible line fails on the re-read
+        // above - it never double-counts.
+        finalized = true;
       });
     return { id, amount, settle: () => finish("settle"), release: () => finish("release"), unknown: () => finish("unknown") };
   }
@@ -318,7 +363,7 @@ function processAlive(pid: number): boolean {
  * The renamed file is verified against the owner that was judged stale; a lock
  * that was replaced meanwhile is put back instead of deleted.
  */
-function breakStaleLock(lockPath: string, expected: LockOwner | undefined): boolean {
+function breakStaleLock(lockPath: string, expected: LockOwner): boolean {
   const tombstone = `${lockPath}.${process.pid}.${randomUUID()}.stale`;
   try {
     renameSync(lockPath, tombstone);
@@ -326,7 +371,7 @@ function breakStaleLock(lockPath: string, expected: LockOwner | undefined): bool
     return false; // released or broken by another contender first
   }
   const moved = readLockOwner(tombstone);
-  if (expected?.token !== moved?.token) {
+  if (expected.token !== moved?.token) {
     // A fresh lock was renamed by mistake: put it back, but never over a lock
     // that appeared meanwhile (rename would replace it on POSIX and Windows).
     restoreMovedLock(tombstone, lockPath);
@@ -391,46 +436,73 @@ export function releaseFileLock(lockPath: string, token: string): void {
 }
 
 async function acquireFileLock(lockPath: string): Promise<() => void> {
-  const started = Date.now();
+  // Monotonic: a wall clock that steps back must not extend the wait forever.
+  const started = performance.now();
   const owner: LockOwner = { pid: process.pid, token: randomUUID(), ts: Date.now() };
   for (;;) {
+    let fd: number | undefined;
     try {
-      const fd = openSync(lockPath, "wx");
-      try {
-        writeSync(fd, `${JSON.stringify(owner)}\n`);
-        fsyncSync(fd);
-      } finally {
-        closeSync(fd);
-      }
-      return () => releaseFileLock(lockPath, owner.token);
+      fd = openSync(lockPath, "wx");
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") {
+        // A failed open never created this file: unlinking here could remove a
+        // live holder's lock (EMFILE/EACCES/ENOSPC break mutual exclusion).
         throw new Error(`Refusing to spend: the spend ledger lock ${lockPath} could not be created (${errorMessage(error)}).`);
       }
     }
-    const holder = readLockOwner(lockPath);
-    let holderAge: number;
-    if (holder) {
-      holderAge = Date.now() - holder.ts;
-    } else {
+    if (fd !== undefined) {
       try {
-        holderAge = Date.now() - statSync(lockPath).mtimeMs; // unreadable: fall back to the file age
-      } catch {
-        holderAge = Number.POSITIVE_INFINITY; // released between the open and the read
+        writeAllSync(fd, `${JSON.stringify(owner)}\n`);
+        fsyncSync(fd);
+      } catch (error) {
+        try {
+          closeSync(fd);
+        } catch {
+          // the write failure is what matters
+        }
+        // We created this lock: a half-written owner is unreadable and would
+        // block every process until an operator removed it, so it is removed
+        // here - only here, where the file is provably ours.
+        try {
+          unlinkSync(lockPath);
+        } catch {
+          // already gone
+        }
+        throw new Error(`Refusing to spend: the spend ledger lock ${lockPath} could not be written (${errorMessage(error)}).`);
       }
+      try {
+        closeSync(fd);
+      } catch {
+        // the owner is durable and the lock is usable: a close error must not
+        // mask the acquired lock
+      }
+      return () => releaseFileLock(lockPath, owner.token);
     }
-    const holderGone = holder !== undefined && !processAlive(holder.pid);
-    // A live holder is never broken by age alone: a suspended or slow process
-    // keeps its lock and the waiter fails closed at LOCK_TIMEOUT_MS. Age only
-    // recovers a lock that cannot be read (no owner to probe).
-    if (holderGone || (holder === undefined && holderAge > LOCK_STALE_MS)) {
-      if (breakStaleLock(lockPath, holder)) continue;
+    const holder = readLockOwner(lockPath);
+    let lockExists = true;
+    try {
+      statSync(lockPath);
+    } catch {
+      lockExists = false; // released between the open attempt and the read
     }
-    if (Date.now() - started > LOCK_TIMEOUT_MS) {
-      const held = holder ? ` It was held by pid ${holder.pid} for ${Math.round(holderAge / 1000)} s.` : "";
+    const elapsed = performance.now() - started;
+    if (holder) {
+      const holderAge = Math.max(0, Date.now() - holder.ts);
+      if (!processAlive(holder.pid) && breakStaleLock(lockPath, holder)) continue;
+      // A live holder is never broken by age: a suspended or slow process
+      // keeps its lock and the waiter fails closed here.
+      if (elapsed > LOCK_TIMEOUT_MS) {
+        throw new Error(
+          `Refusing to spend: timed out after ${LOCK_TIMEOUT_MS} ms waiting for the spend ledger lock ${lockPath}. ` +
+            `It was held by pid ${holder.pid} for ${Math.round(holderAge / 1000)} s. If the holder is stuck, stop it or remove the lock file.`,
+        );
+      }
+    } else if (lockExists && elapsed > LOCK_TIMEOUT_MS) {
+      // Unreadable lock (EPERM/EACCES, IO error, a half-written owner): a live
+      // holder may own it, so it is never broken by age - fail closed instead.
       throw new Error(
-        `Refusing to spend: timed out after ${LOCK_TIMEOUT_MS} ms waiting for the spend ledger lock ${lockPath}.${held} ` +
-          "If the holder is stuck, stop it or remove the lock file.",
+        `Refusing to spend: timed out after ${LOCK_TIMEOUT_MS} ms waiting for the spend ledger lock ${lockPath}. ` +
+          "The lock file exists but its owner cannot be read. If no process holds it, remove the lock file manually.",
       );
     }
     await delay(LOCK_RETRY_MS);

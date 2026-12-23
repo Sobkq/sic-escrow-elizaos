@@ -39,15 +39,16 @@ Chain 8453 (Base mainnet) additionally requires `SIC_MAINNET=true`.<!-- claim: m
 
 ## Quickstart
 
-One command, from this package's root (after `npm ci`; needs Foundry - see [docs/demos.md](docs/demos.md)):
+From this package's root (after `npm ci`; needs Foundry, `git` and network for the first setup - see [docs/demos.md](docs/demos.md)):
 
 ```bash
-npm run setup:demo   # only if work/upstream/sic-escrow or its lib/ is missing
+npm ci
+npm run setup:demo   # first time only: upstream checkout + pinned Foundry deps
 npm run demo
 # inside the sic-escrow monorepo: npm run demo --prefix local/integrations/elizaos
 ```
 
-It starts a fresh Anvil, deploys the unmodified upstream `script/DeployLocal.s.sol`, runs two agents (poster and worker) through `post -> claim -> submit -> accept`, shows two negative paths and asserts exact USDC deltas. `npm run demo:edge` covers dispute/resolve, finalize, refund and cancel. Both accept `--no-write` (assertions run, artifacts stay untouched - CI-friendly). Details: [docs/demos.md](docs/demos.md).
+It starts a fresh Anvil, deploys the unmodified upstream `script/DeployLocal.s.sol`, runs two agents (poster and worker) through `post -> claim -> submit -> accept`, shows two negative paths (each revert cause verified independently on-chain) and asserts exact USDC deltas against the on-chain fee. `npm run demo:edge` covers dispute/resolve, finalize, refund and cancel. Both accept `--no-write` (assertions run, artifacts stay untouched - CI-friendly). Details: [docs/demos.md](docs/demos.md).
 
 ## Security
 

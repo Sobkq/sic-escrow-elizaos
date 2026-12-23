@@ -4,28 +4,45 @@ Both demos boot a fresh Anvil, deploy the unmodified upstream `script/DeployLoca
 
 ## Requirements
 
-- Node.js 24+ and npm (the demos are `tsx scripts/demo.ts` / `tsx scripts/demo-edge.ts` from this package).
-- Foundry (`anvil`, `forge`, `cast`) in `PATH`. On Windows: `$env:PATH = "$env:USERPROFILE\.foundry\bin;$env:PATH"`.
-- The upstream checkout at `work/upstream/sic-escrow` with Foundry deps under `lib/` (the deploy script is used as-is, never modified). `npm run setup:demo` bootstraps it: it clones `https://github.com/siccfo/sic-escrow` when missing and runs `forge install` when `lib/` is empty; it does nothing when both exist.
+- Node.js 24+ and npm (the demos are `tsx scripts/demo.ts` / `tsx scripts/demo-edge.ts` from this package). The scripts check the Node.js major at startup and fail with a clear message below 24.
+- Foundry (`anvil`, `forge`, `cast`) in `PATH` - verified with 1.11.0. On Windows: `$env:PATH = "$env:USERPROFILE\.foundry\bin;$env:PATH"`.
+- `git` in `PATH` and network access for the first `npm run setup:demo` (it clones the upstream repository and its Foundry dependencies). `npm run demo` itself needs no network.
+- The upstream checkout at `work/upstream/sic-escrow` relative to the **repository root** (a standalone clone: the package root itself; inside the monorepo: the root above `local/integrations/elizaos`) with Foundry deps under `lib/` (the deploy script is used as-is, never modified). `npm run setup:demo` bootstraps it - see below.
 - No network access at demo time: `sic-escrow-mcp` is installed from `package-lock.json`, not fetched by `npx`.
 
 All keys in the demos are public Foundry Anvil development keys (#0 deployer, #1 treasury, #2 arbiter, #3 poster, #4 worker); the demos refuse any chain other than 31337.
 
 ## Quickstart
 
-One command, from this package's root (after `npm ci`; needs Foundry - see above):
+From this package's root (after `npm ci`; needs Foundry, git and network for the first setup - see above):
 
 ```bash
-npm run setup:demo   # only if work/upstream/sic-escrow or its lib/ is missing
+npm ci
+npm run setup:demo   # first time only: upstream checkout + pinned Foundry deps
 npm run demo
 # inside the sic-escrow monorepo: npm run demo --prefix local/integrations/elizaos
 ```
 
+### What `npm run setup:demo` does
+
+1. Clones `https://github.com/siccfo/sic-escrow` (depth 1) into `work/upstream/sic-escrow` when that checkout is missing.
+2. Reads `foundry.lock` from the checkout and installs every dependency whose `lib/<name>` is missing or empty - a partially populated `lib/` is completed, not skipped as a whole.
+3. Clones each pin by its tag (shallow) or its rev. `forge install` alone is not used: with a lockfile and an empty `lib/` it is a no-op.
+4. If a pin cannot be reproduced from the lock (the tag clone fails and the rev clone fails), it prints a `WARNING` and installs the default branch instead (accepted risk: that dependency then floats). A tag that clones successfully but resolves to a different rev than the lock pins fails the setup instead of silently floating.
+
+It is idempotent: with the checkout and every dependency present it does nothing. The pins come from the upstream `foundry.lock`, never from this package.
+
 Both demos accept `--no-write` (`npm run demo -- --no-write`): every assertion still runs, but the tracked transcripts and SVGs are left untouched - use it in CI or when you do not want artifact churn in `git status`.
+
+## What the demos prove - and what they do not
+
+The demos prove the **MCP server + deployed contract** wiring end to end: one real `sic-escrow-mcp` process per signer, real transactions on a fresh Anvil, exact USDC deltas and conservation, and negative paths whose revert cause is verified independently. The MCP only reports `The contract function "X" reverted.`, so the harness reproduces the call with `cast call` and matches the decoded error (e.g. `InvalidStatus(2)`): a revert without a reason fails the demo instead of passing.
+
+They do not exercise the ElizaOS plugin itself (actions, guards, redaction, spend caps) - the plugin test suite (`npm test`) covers that.
 
 ## Two-agent happy path
 
-`npm run demo` starts a fresh Anvil (chain 31337), deploys the unmodified upstream script, starts **two** `sic-escrow-mcp@0.1.0` servers with separate signer keys (poster and worker), and settles one 1 USDC task: `post -> claim -> submit -> accept`. It also shows two negative paths (accept before submit, poster claiming their own task) and asserts exact USDC deltas (poster `-1.000000`, worker `+0.995000`, treasury `+0.005000`, escrow `0`). It writes `logs/demo-transcript.log` (versions, tx hashes, exact deltas). Override the Anvil port with `SIC_DEMO_PORT`.<!-- claim: demo-usdc-deltas -->
+`npm run demo` starts a fresh Anvil (chain 31337), deploys the unmodified upstream script, starts **two** `sic-escrow-mcp@0.1.0` servers with separate signer keys (poster and worker), and settles one 1 USDC task: `post -> claim -> submit -> accept`. It also shows two negative paths (poster claiming their own task, accept before submit) and asserts exact USDC deltas (poster `-1.000000`, worker `+0.995000`, treasury `+0.005000`, escrow `0`). It writes `logs/demo-transcript.log` (versions, tx hashes, exact deltas). Override the Anvil port with `SIC_DEMO_PORT`.<!-- claim: demo-usdc-deltas -->
 
 ## Edge-scenario demo
 

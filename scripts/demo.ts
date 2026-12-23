@@ -12,11 +12,8 @@
  */
 import path from "node:path";
 import {
-  FEE,
-  FEE_BPS,
   PACKAGE_ROOT,
   TASK_AMOUNT,
-  WORKER_NET,
   assertDeltas,
   assertNoFailures,
   callTool,
@@ -24,6 +21,8 @@ import {
   expectOk,
   expectRevert,
   expectTrue,
+  feeOf,
+  revertReason,
   runDemo,
   showBalances,
   startDemo,
@@ -63,14 +62,36 @@ await runDemo(transcript, async () => {
     if (!taskId || taskId === "undefined") throw new Error("sic_post_task returned no taskId.");
 
     log("negative: poster claims own task (open task, poster is the signer -> PosterCannotWork)");
-    expectRevert(transcript, "claim own task", await callTool(poster, "sic_claim", { taskId }), "claimTask", "PosterCannotWork");
+    expectRevert(
+      transcript,
+      "claim own task",
+      await callTool(poster, "sic_claim", { taskId }),
+      "claimTask",
+      "PosterCannotWork",
+      await revertReason(
+        { from: session.actors.poster.address, signature: "claimTask(uint256)", args: [BigInt(taskId)] },
+        session.escrow,
+        session.rpcUrl,
+      ),
+    );
 
     log("step claim: worker -> sic_claim");
     const claimed = expectOk("sic_claim", await callTool(worker, "sic_claim", { taskId }));
     log(`  tx ${String(claimed.tx)} status ${String(claimed.status)}`);
 
     log("negative: accept before submit (assigned task, poster is the signer -> InvalidStatus)");
-    expectRevert(transcript, "accept before submit", await callTool(poster, "sic_accept", { taskId }), "acceptTask", "InvalidStatus");
+    expectRevert(
+      transcript,
+      "accept before submit",
+      await callTool(poster, "sic_accept", { taskId }),
+      "acceptTask",
+      "InvalidStatus",
+      await revertReason(
+        { from: session.actors.poster.address, signature: "acceptTask(uint256)", args: [BigInt(taskId)] },
+        session.escrow,
+        session.rpcUrl,
+      ),
+    );
 
     log("step submit: worker -> sic_submit");
     const submitted = expectOk("sic_submit", await callTool(worker, "sic_submit", { taskId, result: RESULT }));
@@ -80,15 +101,21 @@ await runDemo(transcript, async () => {
     const accepted = expectOk("sic_accept", await callTool(poster, "sic_accept", { taskId }));
     log(`  tx ${String(accepted.tx)} status ${String(accepted.status)}`);
 
+    // The fee is the on-chain feeBps read by the harness, never a constant: the
+    // expected deltas and the task's fee snapshot are derived from the contract.
+    const fee = feeOf(TASK_AMOUNT, session.feeBps);
+    const workerNet = TASK_AMOUNT - fee;
     const end = await session.readBalances();
     showBalances(log, "balances end", end);
-    assertDeltas(transcript, start, end, { poster: -TASK_AMOUNT, worker: WORKER_NET, treasury: FEE, escrow: 0n });
+    assertDeltas(transcript, start, end, { poster: -TASK_AMOUNT, worker: workerNet, treasury: fee, escrow: 0n });
 
     const task = expectOk("sic_read_task", await callTool(poster, "sic_read_task", { taskId }));
     expectTrue(transcript, `task status accepted (got ${String(task.statusName)})`, task.statusName === "Accepted");
     const feeSnapshot = BigInt(String(task.feeBpsSnapshot));
-    if (feeSnapshot !== FEE_BPS) transcript.failures.push("task fee snapshot");
-    log(`assert task fee snapshot: expected ${FEE_BPS} bps got ${feeSnapshot} bps ${feeSnapshot === FEE_BPS ? "OK" : "FAIL"}`);
+    if (feeSnapshot !== session.feeBps) transcript.failures.push("task fee snapshot");
+    log(
+      `assert task fee snapshot: expected ${session.feeBps} bps (on-chain) got ${feeSnapshot} bps ${feeSnapshot === session.feeBps ? "OK" : "FAIL"}`,
+    );
 
     assertNoFailures(transcript);
     log(transcript.okOutcome);

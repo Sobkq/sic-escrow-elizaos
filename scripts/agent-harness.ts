@@ -12,7 +12,7 @@
  * after the chain id is confirmed to be a local Anvil.
  */
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -22,28 +22,115 @@ import { transcriptToSvg } from "./render-svg.js";
 import { artifactsEnabled, publishArtifacts, type ArtifactFs } from "./transcript-store.js";
 
 export const PACKAGE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-export const REPO_ROOT = path.resolve(PACKAGE_ROOT, "../../..");
+
+/**
+ * Finds the repository root by walking up from `start` to the nearest
+ * checkout root (a directory with `.git`, file or directory - worktrees use a
+ * file). A standalone clone of this package has the package at the repo root,
+ * while the sic-escrow monorepo keeps it at local/integrations/elizaos, three
+ * levels down. Falls back to `start` when no checkout marker exists (an
+ * installed tarball has no .git).
+ */
+export function findRepoRoot(
+  start: string,
+  hasMarker: (dir: string) => boolean = (dir) => existsSync(path.join(dir, ".git")),
+): string {
+  const resolved = path.resolve(start);
+  let dir = resolved;
+  for (;;) {
+    if (hasMarker(dir)) return dir;
+    const parent = path.dirname(dir);
+    if (parent === dir) return resolved;
+    dir = parent;
+  }
+}
+
+export const REPO_ROOT = findRepoRoot(PACKAGE_ROOT);
 export const UPSTREAM_ROOT = path.join(REPO_ROOT, "work", "upstream", "sic-escrow");
 export const UPSTREAM_REPO = "https://github.com/siccfo/sic-escrow";
 export const MCP_PACKAGE = "sic-escrow-mcp@0.1.0";
 
-/** Bootstrap steps for the demo prerequisites: clone the upstream checkout, install its Foundry deps. */
-export type SetupStep = "clone" | "forge-install";
-export function setupSteps(upstreamExists: boolean, libEntries: number): SetupStep[] {
-  const steps: SetupStep[] = [];
-  if (!upstreamExists) steps.push("clone");
-  if (libEntries === 0) steps.push("forge-install");
-  return steps;
+/**
+ * Known repositories for foundry.lock entries (`lib/<name>`): the lock pins a
+ * rev/tag, not a URL. An unknown dependency is reported, never guessed.
+ */
+export const FOUNDRY_DEP_REPOS: Record<string, string> = {
+  "forge-std": "https://github.com/foundry-rs/forge-std",
+  "openzeppelin-contracts": "https://github.com/OpenZeppelin/openzeppelin-contracts",
+};
+
+export type FoundryDep = { name: string; rev?: string; tag?: string };
+
+/**
+ * Parses the upstream foundry.lock into pinned dependencies. The lock maps
+ * `lib/<name>` to `{ tag: { name, rev } }`, `{ rev }` or a plain string; every
+ * shape is read tolerantly, an entry without a rev/tag is kept unpinned.
+ */
+export function parseFoundryLock(json: unknown): FoundryDep[] {
+  if (!json || typeof json !== "object" || Array.isArray(json)) return [];
+  const deps: FoundryDep[] = [];
+  for (const [key, value] of Object.entries(json as Record<string, unknown>)) {
+    const name = path.basename(key.replace(/\\/g, "/"));
+    if (!name) continue;
+    const dep: FoundryDep = { name };
+    const visit = (node: unknown): void => {
+      if (typeof node === "string") {
+        if (/^[0-9a-f]{40}$/i.test(node)) dep.rev ??= node;
+        else if (/^v?\d+\.\d+\.\d+/.test(node)) dep.tag ??= node;
+      } else if (node && typeof node === "object") {
+        for (const [field, child] of Object.entries(node as Record<string, unknown>)) {
+          if (field === "rev" && typeof child === "string") dep.rev ??= child;
+          else if (field === "name" && typeof child === "string") dep.tag ??= child;
+          else visit(child);
+        }
+      }
+    };
+    visit(value);
+    deps.push(dep);
+  }
+  return deps.sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/**
+ * True only for a real dependency checkout: a `lib/<name>` with working-tree
+ * content. An empty directory or one holding just `.git` is an interrupted
+ * install, not an installed dependency.
+ */
+export function isInstalledDir(dir: string): boolean {
+  return existsSync(dir) && readdirSync(dir).some((entry) => entry !== ".git");
+}
+
+/**
+ * Dependencies that still need installing: a `lib/<name>` that is missing,
+ * empty or has only `.git`. A partially populated lib/ (one dep present,
+ * another missing) is completed instead of skipped as a whole.
+ */
+export function missingDeps(libDir: string, deps: FoundryDep[]): FoundryDep[] {
+  return deps.filter((dep) => !isInstalledDir(path.join(libDir, dep.name)));
+}
+
+/** Fails when a checkout does not match foundry.lock: a tag name alone is not the pin. */
+export function assertPinned(dep: FoundryDep, actualRev: string): void {
+  if (!dep.rev) return;
+  const actual = actualRev.trim();
+  if (actual.toLowerCase() !== dep.rev.toLowerCase()) {
+    throw new Error(`Foundry dependency ${dep.name} is checked out at ${actual}, but foundry.lock pins ${dep.rev}.`);
+  }
+}
+
+/** Fails early on an unsupported Node.js: package.json declares engines >= 24. */
+export function requireNode(minMajor = 24): void {
+  const major = Number(process.versions.node.split(".")[0]);
+  if (!Number.isFinite(major) || major < minMajor) {
+    throw new Error(`Node.js >= ${minMajor} is required (running ${process.version}).`);
+  }
 }
 
 export const USDC_DECIMALS = 6;
 export const ONE_USDC = 10n ** BigInt(USDC_DECIMALS);
 export const TASK_AMOUNT = 1n * ONE_USDC; // 1.000000 USDC
-export const FEE_BPS = 50n; // 0.50%, snapshotted by DeployLocal.s.sol
-/** Fee the escrow takes from a gross amount: mirrors the contract's bps math. */
-export const feeOf = (gross: bigint): bigint => (gross * FEE_BPS) / 10_000n;
-export const FEE = feeOf(TASK_AMOUNT); // 0.005000 USDC
-export const WORKER_NET = TASK_AMOUNT - FEE; // 0.995000 USDC
+/** Fee the escrow takes from a gross amount at `bps`: mirrors the contract's bps math. */
+export const feeOf = (gross: bigint, bps: bigint): bigint => (gross * bps) / 10_000n;
 export const POSTER_MINT = 10_000n * ONE_USDC;
 
 export type LogFn = (line: string) => void;
@@ -61,10 +148,11 @@ export function firstLine(text: string): string {
 }
 
 export type RunResult = { stdout: string; stderr: string };
+export type RunOutput = RunResult & { code: number };
 export type RunOptions = { cwd?: string; env?: NodeJS.ProcessEnv; timeoutMs?: number };
 
-/** Runs a command and resolves with its output; rejects with the exit code and the stderr tail. */
-export function run(command: string, args: string[], options: RunOptions = {}): Promise<RunResult> {
+/** Runs a command once and resolves with its output and exit code, whatever the code is. */
+function runChild(command: string, args: string[], options: RunOptions = {}): Promise<RunOutput> {
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, {
       cwd: options.cwd ?? PACKAGE_ROOT,
@@ -81,14 +169,21 @@ export function run(command: string, args: string[], options: RunOptions = {}): 
       stderr += chunk.toString();
     });
     child.once("error", (error) => reject(new Error(`${command}: ${error.message}`)));
-    child.once("close", (code) => {
-      if (code === 0) resolve({ stdout, stderr });
-      else {
-        const tail = (stderr || stdout).split(/\r?\n/).slice(-30).join("\n");
-        reject(new Error(`${command} ${args.join(" ")} exited with ${code}\n${tail}`));
-      }
-    });
+    child.once("close", (code) => resolve({ code: code ?? -1, stdout, stderr }));
   });
+}
+
+/** Runs a command and resolves with its output; rejects with the exit code and the stderr tail. */
+export async function run(command: string, args: string[], options: RunOptions = {}): Promise<RunResult> {
+  const { code, stdout, stderr } = await runChild(command, args, options);
+  if (code === 0) return { stdout, stderr };
+  const tail = (stderr || stdout).split(/\r?\n/).slice(-30).join("\n");
+  throw new Error(`${command} ${args.join(" ")} exited with ${code}\n${tail}`);
+}
+
+/** Runs a command that may legitimately fail (a probe for an expected revert) and keeps its output. */
+export function runAllowFailure(command: string, args: string[], options: RunOptions = {}): Promise<RunOutput> {
+  return runChild(command, args, options);
 }
 
 export async function versionOf(command: string): Promise<string> {
@@ -146,6 +241,14 @@ export async function waitForRpc(rpcUrl: string): Promise<void> {
   throw new Error(`Anvil did not answer on ${rpcUrl} within 20s.`);
 }
 
+/** Reads the escrow's feeBps straight from the contract - the demo must not trust a constant. */
+export async function readFeeBps(escrow: string, rpcUrl: string): Promise<bigint> {
+  const { stdout } = await run("cast", ["call", escrow, "feeBps()(uint256)", "--rpc-url", rpcUrl], { timeoutMs: 30_000 });
+  const match = stdout.trim().match(/^(\d+)/);
+  if (!match) throw new Error(`Unexpected cast output for feeBps(): ${stdout}`);
+  return BigInt(match[1]);
+}
+
 export async function usdcBalance(usdc: string, account: string, rpcUrl: string): Promise<bigint> {
   const { stdout } = await run("cast", ["call", usdc, "balanceOf(address)(uint256)", account, "--rpc-url", rpcUrl], {
     timeoutMs: 30_000,
@@ -196,25 +299,77 @@ export function expectOk(label: string, result: ToolResult): Record<string, unkn
 /** viem shortMessage normally keeps only the function name; a decoded reason is checked when present. */
 const REVERT_REASON = /(?:reverted with (?:the following )?reason:?\s*|custom error '?|Error: )([A-Za-z_][A-Za-z0-9_]*)/;
 
+/** Matches a decoded revert reason: the exact name, or a custom error with arguments ("InvalidStatus(2)"). */
+export function reasonMatches(actual: string, expected: string): boolean {
+  return actual === expected || actual.startsWith(`${expected}(`);
+}
+
+export type RevertProbe = {
+  /** Address the MCP call was signed by. */
+  from: string;
+  /** Canonical signature, e.g. "claimTask(uint256)". */
+  signature: string;
+  /** Arguments: numbers as bigint, fixed bytes as 0x-hex. */
+  args?: readonly (bigint | string)[];
+};
+
+/** One 32-byte ABI word: a number left-padded, or fixed bytes right-padded. */
+export function encodeWord(arg: bigint | string): string {
+  if (typeof arg === "bigint") {
+    if (arg < 0n) throw new Error(`Cannot encode a negative argument: ${arg}`);
+    return arg.toString(16).padStart(64, "0");
+  }
+  if (!arg.startsWith("0x")) throw new Error(`Fixed bytes must be 0x-hex (use bigint for numbers): ${arg}`);
+  const hex = arg.slice(2);
+  if (!/^[0-9a-fA-F]*$/.test(hex) || hex.length > 64) throw new Error(`Cannot encode ${arg} as a 32-byte word.`);
+  return hex.padEnd(64, "0");
+}
+
+/**
+ * Reproduces a reverting call with cast and returns the decoded reason
+ * (e.g. "InvalidStatus(2)"), or undefined when the call does not revert. The
+ * MCP returns only viem's shortMessage ("The contract function ... reverted."),
+ * so this probe is the independent on-chain proof of the revert cause.
+ */
+export async function revertReason(probe: RevertProbe, escrow: string, rpcUrl: string): Promise<string | undefined> {
+  const selector = firstLine((await run("cast", ["sig", probe.signature])).stdout);
+  if (!/^0x[0-9a-fA-F]{8}$/.test(selector)) throw new Error(`cast sig ${probe.signature} returned ${selector}`);
+  const data = selector + (probe.args ?? []).map(encodeWord).join("");
+  const result = await runAllowFailure("cast", ["call", escrow, data, "--from", probe.from, "--rpc-url", rpcUrl, "--json"], {
+    timeoutMs: 30_000,
+  });
+  if (result.code === 0) return undefined;
+  try {
+    const json = JSON.parse(result.stdout) as { errors?: Array<{ message?: string; details?: { reason?: string } }> };
+    return json.errors?.[0]?.details?.reason ?? json.errors?.[0]?.message;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Requires that the call reverted in `expectedFunction` for `expectedReason`.
+ * The MCP text is used when it carries a reason; otherwise `verifiedReason`
+ * (from a revertReason probe) must confirm the cause. No reason at all throws:
+ * an unproven cause is never logged as a passing negative path.
+ */
 export function expectRevert(
   transcript: Transcript,
   label: string,
   result: ToolResult,
   expectedFunction: string,
   expectedReason: string,
+  verifiedReason?: string,
 ): void {
   if (!result.isError) throw new Error(`${label}: expected a revert, but the call succeeded.`);
   const text = result.text;
   if (!firstLine(text).includes(expectedFunction)) throw new Error(`${label}: revert does not mention ${expectedFunction}: ${firstLine(text)}`);
-  const reason = text.match(REVERT_REASON)?.[1];
-  if (reason !== undefined) {
-    if (reason !== expectedReason) throw new Error(`${label}: reverted with ${reason}, expected ${expectedReason}.`);
-    transcript.log(`negative ${label}: reverted in ${expectedFunction} with ${reason}`);
-    return;
+  const reason = text.match(REVERT_REASON)?.[1] ?? verifiedReason;
+  if (reason === undefined) {
+    throw new Error(`${label}: no revert reason available (MCP text: ${JSON.stringify(firstLine(text))}); pass an on-chain probe.`);
   }
-  // The MCP server returns viem's shortMessage, which drops custom-error args. The call is
-  // ordered so the named function is the only possible failure; the expected cause is logged.
-  transcript.log(`negative ${label}: reverted in ${expectedFunction} (MCP exposes no reason; contract cause: ${expectedReason})`);
+  if (!reasonMatches(reason, expectedReason)) throw new Error(`${label}: reverted with ${reason}, expected ${expectedReason}.`);
+  transcript.log(`negative ${label}: reverted in ${expectedFunction} with ${reason}`);
 }
 
 export function expectExact(transcript: Transcript, label: string, actual: bigint, expected: bigint): void {
@@ -374,6 +529,7 @@ export function startDemo(transcript: Transcript, options: StartOptions & { arbi
 export function startDemo(transcript: Transcript, options: StartOptions): Promise<DemoSession>;
 export async function startDemo(transcript: Transcript, options: StartOptions): Promise<DemoSession> {
   const log = transcript.log;
+  requireNode();
   for (const tool of ["anvil", "forge", "cast"]) await requireTool(tool);
   sicMcpEntry(); // the pinned local server must be installed (npm ci)
 
@@ -469,6 +625,15 @@ export async function startDemo(transcript: Transcript, options: StartOptions): 
     if (String(chain.chainId) !== "31337") throw new Error(`Refusing to run on chain ${String(chain.chainId)}: public Anvil keys only.`);
     if (chain.writesEnabled !== true) throw new Error("The MCP server reports writesEnabled=false.");
 
+    // The fee comes from the contract, not from a constant or the MCP's own report:
+    // a server that hardcodes a fee must fail here instead of being believed.
+    const feeBps = await readFeeBps(escrow, rpcUrl);
+    const mcpFeeBps = chain.feeBps === undefined ? undefined : BigInt(String(chain.feeBps));
+    log(`feeBps on-chain ${feeBps}${mcpFeeBps === undefined ? "" : ` (sic_config reports ${mcpFeeBps})`}`);
+    if (mcpFeeBps !== undefined && mcpFeeBps !== feeBps) {
+      throw new Error(`sic_config reports feeBps ${mcpFeeBps}, but the escrow contract has ${feeBps}.`);
+    }
+
     const session: DemoSession = {
       transcript,
       log,
@@ -479,7 +644,7 @@ export async function startDemo(transcript: Transcript, options: StartOptions): 
       actors,
       callers: { poster, worker, ...(arbiter ? { arbiter } : {}) },
       reviewWindow: BigInt(String(chain.reviewWindow)),
-      feeBps: BigInt(String(chain.feeBps)),
+      feeBps,
       arbiter: String(chain.arbiter),
       async startBalances() {
         const start = await balances(usdc, escrow, actors, rpcUrl);

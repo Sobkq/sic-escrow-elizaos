@@ -15,14 +15,17 @@ import type { McpToolResult } from "../../src/mcp.js";
 import { mockCaller } from "../mock.js";
 import {
   DRY,
+  isErrorKeepsReservation,
+  kindsAfterOutcome,
+  ledgerEntries,
   LOCAL_CHAIN,
+  outcomeKinds,
   post,
   REAL,
   SENT_THEN_ISERROR,
   tempDir,
   totalAfterOutcome,
   USDC,
-  isErrorKeepsReservation,
 } from "./helpers.js";
 
 /** I11 as a predicate: after a crashed holder the lock must not be left behind. */
@@ -34,7 +37,8 @@ const waitsForLiveLock = (outcome: "pending" | "reserved" | "refused"): boolean 
 describe("I1-I7, I10: spend cap and ledger invariants", { concurrency: false }, () => {
   test("I1: an isError after the call was made keeps the reservation (5 x 5 USDC -> 2 pass)", async (t) => {
     const dir = tempDir(t);
-    const env = { SIC_SPEND_LEDGER: path.join(dir, "spend.jsonl") };
+    const ledger = path.join(dir, "spend.jsonl");
+    const env = { SIC_SPEND_LEDGER: ledger };
     let sent = false;
     const caller = mockCaller(() => {
       sent = true;
@@ -47,9 +51,27 @@ describe("I1-I7, I10: spend cap and ledger invariants", { concurrency: false }, 
     assert.equal(caller.calls.length, 2, "the cap refuses the retries after two unconfirmed sends");
     assert.equal(spend.total, 10n * USDC);
     assert.equal(new SpendTracker(env).total, 10n * USDC, "the reservation survives a restart");
-    const traced = new SpendTracker({});
-    const tracedResult = await post(mockCaller({ text: '{"taskId":"42"}', isError: true }), traced, { amountUsdc: "1" });
-    assert.match(tracedResult.text, /reservation [0-9a-f-]+, taskId 42/, "the operator gets the reservation id and the task id");
+    assert.deepEqual(outcomeKinds(env), ["unknown", "unknown"], "an isError is booked as unknown: never settled, never released");
+    // The documented operator path depends on it: an unknown line can be
+    // reconciled to release, a settled one cannot (the loader would reject it).
+    const open = ledgerEntries(env).find((entry) => entry.kind === "unknown");
+    const reconciledLines = readFileSync(ledger, "utf8")
+      .split(/\r?\n/)
+      .filter((line) => line.trim() !== "")
+      .map((line) => {
+        const entry = JSON.parse(line) as { kind: string; id?: string };
+        return entry.kind === "unknown" && entry.id === open?.id ? JSON.stringify({ ...entry, kind: "release", reconciled: "invariant probe" }) : line;
+      });
+    writeFileSync(ledger, `${reconciledLines.join("\n")}\n`);
+    const reconciled = new SpendTracker(env);
+    assert.equal(reconciled.degraded, false, "the reconciled ledger is still readable");
+    assert.equal(reconciled.total, 5n * USDC, "releasing one unknown reservation gives exactly its amount back");
+    const tracedEnv = { SIC_SPEND_LEDGER: path.join(dir, "traced.jsonl") };
+    const traced = new SpendTracker(tracedEnv);
+    const tracedResult = await post(mockCaller({ text: '{"taskId":"42"}', isError: true }), traced, { amountUsdc: "1" }, tracedEnv);
+    const tracedId = ledgerEntries(tracedEnv).find((entry) => entry.kind === "reserve")?.id;
+    assert.match(tracedResult.text, new RegExp(`reservation ${tracedId}, taskId 42`), "the operator gets the reservation id and the task id");
+    assert.deepEqual(outcomeKinds(tracedEnv), ["unknown"], "traceability does not settle or release the unknown spend");
     assert.equal(traced.total, USDC, "traceability does not release the unknown spend");
   });
 
@@ -118,17 +140,25 @@ describe("I1-I7, I10: spend cap and ledger invariants", { concurrency: false }, 
     assert.equal(caller.calls.length, 0);
   });
 
-  test("I10 (negative control): the release-on-isError rule breaks I1, the shipped rule keeps it", async () => {
+  test("I10 (negative control): the release/settle-on-isError rules break I1, the shipped rule keeps it", async (t) => {
     // Exactly the base_sha bookkeeping: "the server said isError, so nothing was spent".
-    const buggy = (result: { isError: boolean }): "release" | "settle" => (result.isError ? "release" : "settle");
+    const releases = (): "release" => "release";
+    const settles = (): "settle" => "settle";
+    const dir = tempDir(t);
     assert.equal(
-      isErrorKeepsReservation(await totalAfterOutcome(buggy, SENT_THEN_ISERROR)),
+      isErrorKeepsReservation(await kindsAfterOutcome(releases, SENT_THEN_ISERROR, { SIC_SPEND_LEDGER: path.join(dir, "release.jsonl") })),
       false,
-      "the buggy fake must fail the I1 assertion",
+      "the release-on-isError fake must fail the I1 assertion",
     );
-    const spend = new SpendTracker({});
-    await post(mockCaller(SENT_THEN_ISERROR), spend, { amountUsdc: "5" });
-    assert.equal(isErrorKeepsReservation(spend.total), true, "the shipped rule keeps the reservation");
+    assert.equal(
+      isErrorKeepsReservation(await kindsAfterOutcome(settles, SENT_THEN_ISERROR, { SIC_SPEND_LEDGER: path.join(dir, "settle.jsonl") })),
+      false,
+      "the settle-on-isError fake must fail the I1 assertion too (total alone cannot see it)",
+    );
+    const shippedEnv = { SIC_SPEND_LEDGER: path.join(dir, "shipped.jsonl") };
+    const spend = new SpendTracker(shippedEnv);
+    await post(mockCaller(SENT_THEN_ISERROR), spend, { amountUsdc: "5" }, shippedEnv);
+    assert.equal(isErrorKeepsReservation(outcomeKinds(shippedEnv)), true, "the shipped rule keeps the reservation as unknown");
   });
 });
 
@@ -146,7 +176,7 @@ describe("I11-I17: the cross-process ledger lock", { concurrency: false }, () =>
     const elapsed = Date.now() - started;
     assert.equal(reservation.amount, USDC);
     assert.equal(lockWasConsumed(existsSync(lock)), true, "the crashed holder's lock is consumed, not waited out");
-    assert.ok(elapsed < 5_000, `the dead holder is taken over at once, not after the 30 s stale age (${elapsed} ms)`);
+    assert.ok(elapsed < 100, `the dead holder is taken over at once, not after the 30 s stale age (${elapsed} ms)`);
   });
 
   test("I13: a live holder older than the stale age keeps the lock", async (t) => {
@@ -247,7 +277,7 @@ describe("I11-I17: the cross-process ledger lock", { concurrency: false }, () =>
     writeFileSync(lock, `${dead}\n`);
     const started = Date.now();
     await new SpendTracker(env).reserve(USDC);
-    assert.ok(Date.now() - started < 5_000, "the dead legacy holder is taken over at once");
+    assert.ok(Date.now() - started < 100, "the dead legacy holder is taken over at once");
     assert.equal(existsSync(lock), false, "the taken-over legacy lock is removed");
     writeFileSync(lock, `${process.pid}\n`);
     let outcome: "pending" | "reserved" | "refused" = "pending";
@@ -266,16 +296,17 @@ describe("I11-I17: the cross-process ledger lock", { concurrency: false }, () =>
     assert.equal(outcome, "reserved");
   });
 
-  test("I17: release of a foreign lock never moves it (no stranded lock)", (t) => {
+  test("I17: releasing an unprovable lock takes the rename + restore path", (t) => {
     const dir = tempDir(t);
     const lock = path.join(dir, "spend.jsonl.lock");
-    writeFileSync(lock, `${JSON.stringify({ pid: process.pid, token: "foreign", ts: Date.now() })}\n`);
-    // The review-0026 race: a fresh lock takes the path right after a rename.
-    // Patching rename makes that window deterministic instead of a flake.
+    // An unreadable owner is the case that still goes through rename + verify:
+    // a readable foreign lock returns before the rename (I15).
+    writeFileSync(lock, "half-written owner\n");
     const realRename = fs.renameSync;
+    let renames = 0;
     fs.renameSync = ((from: string, to: string) => {
+      renames += 1;
       realRename(from, to);
-      writeFileSync(from, `${JSON.stringify({ pid: process.pid, token: "fresh", ts: Date.now() })}\n`);
     }) as typeof fs.renameSync;
     syncBuiltinESMExports();
     try {
@@ -284,8 +315,33 @@ describe("I11-I17: the cross-process ledger lock", { concurrency: false }, () =>
       fs.renameSync = realRename;
       syncBuiltinESMExports();
     }
-    assert.equal(readLockOwner(lock)?.token, "foreign", "a foreign lock is never renamed away");
-    assert.deepEqual(readdirSync(dir), ["spend.jsonl.lock"], "nothing is stranded in a tombstone");
+    assert.equal(renames, 1, "the unprovable lock is renamed away for verification (the restore path is reachable)");
+    assert.equal(readFileSync(lock, "utf8"), "half-written owner\n", "a lock that cannot be proven ours is restored, not deleted");
+    assert.deepEqual(readdirSync(dir), ["spend.jsonl.lock"], "the verified tombstone is cleaned up");
+  });
+
+  test("I17b: a fresh lock in the rename window is never overwritten and the moved lock is preserved", (t) => {
+    const dir = tempDir(t);
+    const lock = path.join(dir, "spend.jsonl.lock");
+    writeFileSync(lock, "half-written owner\n");
+    const fresh = `${JSON.stringify({ pid: process.pid, token: "fresh", ts: Date.now() })}\n`;
+    const realRename = fs.renameSync;
+    fs.renameSync = ((from: string, to: string) => {
+      realRename(from, to);
+      // Another process takes the path right after the rename (review-0026 window).
+      writeFileSync(from, fresh);
+    }) as typeof fs.renameSync;
+    syncBuiltinESMExports();
+    try {
+      releaseFileLock(lock, "own");
+    } finally {
+      fs.renameSync = realRename;
+      syncBuiltinESMExports();
+    }
+    assert.equal(readLockOwner(lock)?.token, "fresh", "the fresh lock is not overwritten by the restore");
+    const tombstones = readdirSync(dir).filter((name) => name !== "spend.jsonl.lock");
+    assert.equal(tombstones.length, 1, "the moved lock sits in its tombstone instead of being deleted");
+    assert.equal(readFileSync(path.join(dir, tombstones[0]!), "utf8"), "half-written owner\n", "the moved lock is preserved intact");
   });
 });
 

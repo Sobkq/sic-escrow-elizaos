@@ -13,6 +13,17 @@
 - Base mainnet (chain 8453) needs an explicit `SIC_MAINNET=true`.<!-- claim: mainnet-chain-id-8453 -->
 - Tests use a mock MCP caller and a fake fetch only: no server, no chain, no keys. The guards (allowlist, spend caps, mainnet gate, redaction) have their own suites in `test/guards.test.ts` and `test/spend.test.ts`.
 
+## Spend ledger lock - accepted risks
+
+Concurrent writers on one `SIC_SPEND_LEDGER` serialize on `<ledger>.lock` (create-exclusive, owner `{pid, token, ts}`, atomic rename to break a dead holder's lock). The remaining risks are accepted and documented here instead of being hidden:
+
+- PID reuse: a crashed holder's pid can be reused by an unrelated live process. The lock is then never taken over by age; a waiter fails closed after 35 s naming the pid. Recovery: verify the holder is gone, then remove the lock file by hand.
+- Windows paths: the lock is identified by the literal path string. A different case, a long path (> 260 chars) or a network share can name the same file as a different lock, so two processes could bypass each other. Use one canonical path for all writers.
+- Symlinks: the path is not canonicalized; a symlinked ledger directory gives two processes two different locks.
+- No directory fsync: ledger and lock contents are fsynced, but the directory entry is not (Windows cannot fsync a directory). A crash right after the first write can lose the file name even though the data was flushed.
+- Unreadable lock: a lock whose owner cannot be read (a crash between create and owner write, EPERM/EACCES, an IO error) is never broken automatically, because a live holder may own it. The wait fails closed after 35 s and the error asks the operator to remove the file once the holder is proven dead.
+- Clock skew: the wait deadline runs on the monotonic clock, so wall-clock jumps neither extend nor cut the wait short. The owner timestamp `ts` is wall-clock and appears only in messages.
+
 To allow writes (demo on Anvil only):
 
 ```bash
