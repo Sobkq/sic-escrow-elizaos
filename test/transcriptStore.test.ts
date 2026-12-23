@@ -10,7 +10,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSy
 import os from "node:os";
 import path from "node:path";
 import { describe, test } from "node:test";
-import { artifactsEnabled, publishArtifacts, type ArtifactFs } from "../scripts/transcript-store.js";
+import { artifactsEnabled, publishArtifacts, recoverArtifacts, type ArtifactFs } from "../scripts/transcript-store.js";
 import { runDemo, type Transcript } from "../scripts/agent-harness.js";
 
 const OK = "ALL ASSERTIONS PASSED";
@@ -36,6 +36,7 @@ function wrappingFs(overrides: Partial<ArtifactFs> = {}): ArtifactFs {
     exists: (file) => existsSync(file),
     list: (dir) => readdirSync(dir),
     mtime: (file) => statSync(file).mtimeMs,
+    syncFile: () => {},
     syncDir: () => {},
     ...overrides,
   };
@@ -49,6 +50,83 @@ function failingFs(failOn: (from: string, to: string) => boolean): ArtifactFs {
       renameSync(from, to);
     },
   });
+}
+
+type FakeEntry = { content: string; durable: boolean; mtime: number };
+
+/** In-memory fs that models power loss: un-fsynced content is gone when the power goes. */
+function durableFs(): {
+  fs: ArtifactFs;
+  seed(file: string, content: string): void;
+  read(file: string): string | undefined;
+  powerLoss(): void;
+} {
+  const files = new Map<string, FakeEntry>();
+  let clock = 0;
+  const put = (file: string, entry: { content: string; durable: boolean }): void => {
+    files.set(file, { ...entry, mtime: ++clock });
+  };
+  const fs: ArtifactFs = {
+    mkdir: () => {},
+    writeFile: (file, content) => put(file, { content, durable: false }),
+    syncFile: (file) => {
+      const entry = files.get(file);
+      if (entry) entry.durable = true;
+    },
+    rename: (from, to) => {
+      const entry = files.get(from);
+      if (!entry) throw new Error(`rename: ${from} does not exist`);
+      files.delete(from);
+      put(to, entry);
+    },
+    remove: (file) => {
+      files.delete(file);
+    },
+    exists: (file) => files.has(file),
+    list: (dir) => [...files.keys()].filter((file) => path.dirname(file) === dir).map((file) => path.basename(file)),
+    mtime: (file) => files.get(file)?.mtime ?? 0,
+    syncDir: () => {},
+  };
+  return {
+    fs,
+    seed: (file, content) => put(file, { content, durable: true }),
+    read: (file) => files.get(file)?.content,
+    powerLoss: () => {
+      for (const [file, entry] of files) if (!entry.durable) files.set(file, { ...entry, content: "" });
+    },
+  };
+}
+
+/** Runs a real publish in a child that kills itself at the chosen point, leaving the crash window behind. */
+function crashPublish(dir: string, transcript: string, svg: string, mode: "after-backup" | "after-install"): void {
+  const script = path.join(dir, `crash-${mode}.ts`);
+  const moduleUrl = new URL("../scripts/transcript-store.ts", import.meta.url).href;
+  writeFileSync(
+    script,
+    `import { publishArtifacts } from ${JSON.stringify(moduleUrl)};
+import * as fs from "node:fs";
+const transcript = ${JSON.stringify(transcript)};
+const seam = {
+  mkdir: (dir: string) => fs.mkdirSync(dir, { recursive: true }),
+  writeFile: (file: string, content: string) => fs.writeFileSync(file, content),
+  rename: (from: string, to: string) => {
+    fs.renameSync(from, to);
+    const mode = ${JSON.stringify(mode)};
+    if (mode === "after-backup" && to.startsWith(transcript + ".") && to.endsWith(".bak")) process.kill(process.pid, "SIGKILL");
+    if (mode === "after-install" && to === transcript && from.endsWith(".tmp")) process.kill(process.pid, "SIGKILL");
+  },
+  remove: (file: string) => fs.rmSync(file, { force: true }),
+  exists: (file: string) => fs.existsSync(file),
+  list: (dir: string) => fs.readdirSync(dir),
+  mtime: (file: string) => fs.statSync(file).mtimeMs,
+  syncFile: () => {},
+  syncDir: () => {},
+};
+publishArtifacts("OK", "OK", [{ path: transcript, content: "NEW RUN\\n" }, { path: ${JSON.stringify(svg)}, content: "<svg>new</svg>" }], seam);
+`,
+  );
+  const child = spawnSync(process.execPath, ["--import", "tsx", script], { encoding: "utf8", timeout: 120_000 });
+  assert.notEqual(child.status, 0, `the publishing process was killed (stdout: ${child.stdout}, stderr: ${child.stderr})`);
 }
 
 describe("publishArtifacts (demo transcript + SVG)", { concurrency: false }, () => {
@@ -136,6 +214,7 @@ const seam = {
   exists: (file: string) => fs.existsSync(file),
   list: (dir: string) => fs.readdirSync(dir),
   mtime: (file: string) => fs.statSync(file).mtimeMs,
+  syncFile: () => {},
   syncDir: () => {},
 };
 publishArtifacts("OK", "OK", [{ path: target, content: "CRASHED RUN\\n" }], seam);
@@ -184,6 +263,124 @@ publishArtifacts("OK", "OK", [{ path: target, content: "CRASHED RUN\\n" }], seam
     assert.equal(written, true);
     assert.ok(synced.includes(dir), "the transcript directory is synced");
     assert.ok(synced.includes(path.join(dir, "docs")), "the SVG directory is synced");
+  });
+
+  test("the staged content is fsynced before the rename that commits it", (t) => {
+    const { transcript, svg } = workspace(t);
+    const synced: string[] = [];
+    const renamedTemps: { from: string; syncedBefore: boolean }[] = [];
+    const written = publishArtifacts(
+      OK,
+      OK,
+      [
+        { path: transcript, content: "NEW RUN\n" },
+        { path: svg, content: "<svg>new</svg>" },
+      ],
+      wrappingFs({
+        syncFile: (file) => synced.push(file),
+        rename: (from, to) => {
+          if (from.endsWith(".tmp")) renamedTemps.push({ from, syncedBefore: synced.includes(from) });
+          renameSync(from, to);
+        },
+      }),
+    );
+    assert.equal(written, true);
+    assert.equal(renamedTemps.length, 2);
+    for (const { from, syncedBefore } of renamedTemps) assert.equal(syncedBefore, true, `${from} was renamed without fsyncing its content`);
+  });
+
+  test("power loss cannot empty a published group: content is durable before the rename", () => {
+    const transcriptPath = path.join("demo", "demo-transcript.log");
+    const svgPath = path.join("demo", "docs", "demo.svg");
+    const durable = durableFs();
+    durable.seed(transcriptPath, "GOOD RUN\n");
+    durable.seed(svgPath, "<svg>good</svg>");
+    const written = publishArtifacts(
+      OK,
+      OK,
+      [
+        { path: transcriptPath, content: "NEW RUN\n" },
+        { path: svgPath, content: "<svg>new</svg>" },
+      ],
+      durable.fs,
+    );
+    assert.equal(written, true);
+    durable.powerLoss();
+    // Without the content fsync the rename survives but the data does not.
+    assert.equal(durable.read(transcriptPath), "NEW RUN\n");
+    assert.equal(durable.read(svgPath), "<svg>new</svg>");
+    // A run after the power loss still sees one consistent group.
+    recoverArtifacts(durable.fs, [transcriptPath, svgPath]);
+    assert.equal(durable.read(transcriptPath), "NEW RUN\n");
+    assert.equal(durable.read(svgPath), "<svg>new</svg>");
+  });
+
+  test("a failed run still cleans abandoned staging and repairs a killed commit", (t) => {
+    const { dir, transcript } = workspace(t);
+    const dead = spawnSync(process.execPath, ["-e", "0"]).pid;
+    assert.ok(typeof dead === "number");
+    renameSync(transcript, `${transcript}.${dead}-1-abcd.bak`);
+    writeFileSync(`${transcript}.${dead}-2-abcd.tmp`, "STAGED\n");
+    const written = publishArtifacts("FAILED: boom", OK, [{ path: transcript, content: "NEW RUN\n" }]);
+    assert.equal(written, false);
+    assert.equal(readFileSync(transcript, "utf8"), "GOOD RUN\n", "the orphan backup was restored");
+    assert.deepEqual(readdirSync(dir).sort(), ["demo-transcript.log", "docs"]);
+  });
+
+  test("recovery is per group: a killed commit is completed for every artifact", (t) => {
+    const { dir, transcript, svg } = workspace(t);
+    crashPublish(dir, transcript, svg, "after-install");
+    // The crash left a mixed pair: new transcript, old SVG with its staged content.
+    assert.equal(readFileSync(transcript, "utf8"), "NEW RUN\n");
+    assert.equal(readFileSync(svg, "utf8"), "<svg>good</svg>");
+    recoverArtifacts(wrappingFs(), [transcript, svg]);
+    assert.equal(readFileSync(transcript, "utf8"), "NEW RUN\n");
+    assert.equal(readFileSync(svg, "utf8"), "<svg>new</svg>", "the group is completed together, never left mixed");
+    assert.deepEqual(readdirSync(dir).filter((name) => !name.startsWith("crash-")).sort(), ["demo-transcript.log", "docs"]);
+  });
+
+  test("recovery is per group: a missing target rolls the whole pair back", (t) => {
+    const { dir, transcript, svg } = workspace(t);
+    crashPublish(dir, transcript, svg, "after-backup");
+    assert.equal(existsSync(transcript), false);
+    assert.equal(readFileSync(svg, "utf8"), "<svg>good</svg>");
+    recoverArtifacts(wrappingFs(), [transcript, svg]);
+    assert.equal(readFileSync(transcript, "utf8"), "GOOD RUN\n");
+    assert.equal(readFileSync(svg, "utf8"), "<svg>good</svg>");
+    assert.deepEqual(readdirSync(dir).filter((name) => !name.startsWith("crash-")).sort(), ["demo-transcript.log", "docs"]);
+  });
+
+  test("a parallel publish never deletes another run's staging", (t) => {
+    const { dir, transcript, svg } = workspace(t);
+    let nested = false;
+    const outerFs = wrappingFs({
+      writeFile: (file, content) => {
+        writeFileSync(file, content);
+        if (!nested && file.startsWith(transcript) && file.endsWith(".tmp")) {
+          nested = true;
+          // A second run publishes the same group while the first is mid-staging.
+          const inner = publishArtifacts(OK, OK, [
+            { path: transcript, content: "OTHER RUN\n" },
+            { path: svg, content: "<svg>other</svg>" },
+          ]);
+          assert.equal(inner, true);
+        }
+      },
+    });
+    const written = publishArtifacts(
+      OK,
+      OK,
+      [
+        { path: transcript, content: "NEW RUN\n" },
+        { path: svg, content: "<svg>new</svg>" },
+      ],
+      outerFs,
+    );
+    assert.equal(written, true);
+    // The outer run commits last: its group wins whole, and no staging is left.
+    assert.equal(readFileSync(transcript, "utf8"), "NEW RUN\n");
+    assert.equal(readFileSync(svg, "utf8"), "<svg>new</svg>");
+    assert.deepEqual(readdirSync(dir).sort(), ["demo-transcript.log", "docs"]);
   });
 
   test("stamps never collide: two publishes in the same millisecond use distinct temp and backup names", (t) => {

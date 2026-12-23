@@ -27,11 +27,19 @@ type LedgerState = { settled: bigint; held: Map<string, bigint>; outcomes: Map<s
 /**
  * A dead holder (pid gone) is detected at once. An unreadable lock is never
  * broken by age: a live holder may own it (EPERM/EACCES, IO error, a
- * half-written owner), so the waiter fails closed at LOCK_TIMEOUT_MS instead.
+ * half-written owner), so the waiter fails closed at the lock timeout instead.
  * Age only ever appears in the error message.
  */
-const LOCK_TIMEOUT_MS = 35_000;
+export const DEFAULT_LOCK_TIMEOUT_MS = 35_000;
 const LOCK_RETRY_MS = 10;
+
+/** SIC_LOCK_TIMEOUT_MS (default 35 s); unset or invalid values keep the safe default. */
+export function lockTimeoutMs(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = env.SIC_LOCK_TIMEOUT_MS?.trim();
+  if (!raw) return DEFAULT_LOCK_TIMEOUT_MS;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_LOCK_TIMEOUT_MS;
+}
 
 /**
  * Who holds the ledger lock. The token is verified again on release, so a
@@ -92,6 +100,10 @@ export class SpendTracker {
   private readonly env: NodeJS.ProcessEnv;
   private isDegraded = false;
   private degradedReason = "";
+  /** True once a ledger file was read or written: a later disappearance is not an empty ledger. */
+  private ledgerSeen = false;
+  /** Outcomes that reached memory but not the ledger: retried under the lock on the next spend. */
+  private readonly pending = new Map<string, { amount: bigint; kind: "settle" | "release" | "unknown" }>();
   /** In-process mutex: reservations and settlements run one at a time. */
   private queue: Promise<unknown> = Promise.resolve();
 
@@ -130,13 +142,27 @@ export class SpendTracker {
 
   private readLedger(): LedgerState {
     const file = this.ledgerPath;
-    if (!file || !existsSync(file)) return { settled: 0n, held: new Map(), outcomes: new Map() };
+    if (!file) return { settled: 0n, held: new Map(), outcomes: new Map() };
+    if (!existsSync(file)) {
+      // A ledger that vanished while this process was using it is not an
+      // empty ledger: the in-memory total would silently drop every
+      // reservation and the cap would forget what may already be spent.
+      // Only a fresh process (no ledger seen yet) starts from zero.
+      if (this.ledgerSeen) {
+        throw new Error(
+          `Refusing to spend: the SIC_SPEND_LEDGER ${file} disappeared while in use. Total spend is unknown. ` +
+            "If it was deleted on purpose, restart the process; otherwise restore the file.",
+        );
+      }
+      return { settled: 0n, held: new Map(), outcomes: new Map() };
+    }
     let text: string;
     try {
       text = readFileSync(file, "utf8");
     } catch (error) {
       throw new Error(`Refusing to spend: the SIC_SPEND_LEDGER ${file} cannot be read (${errorMessage(error)}). Total spend is unknown.`);
     }
+    this.ledgerSeen = true;
     const settled = { value: 0n };
     const held = new Map<string, bigint>();
     const outcomes = new Map<string, string>();
@@ -201,6 +227,31 @@ export class SpendTracker {
     }
   }
 
+  /**
+   * Re-appends outcomes that reached memory but not the ledger (the append
+   * failed after the call had already left). Runs under the lock after a
+   * successful refresh, so a repaired ledger records them on the next spend
+   * without an operator retrying by hand. The ledger is the truth: an outcome
+   * that is already durable (or a reservation gone from the ledger) is dropped
+   * instead of being re-appended blindly.
+   */
+  private flushPending(): void {
+    for (const [id, entry] of [...this.pending]) {
+      if (this.held.get(id) !== entry.amount) {
+        this.pending.delete(id);
+        continue;
+      }
+      try {
+        this.append({ kind: entry.kind, id, amount: entry.amount });
+      } catch {
+        continue; // still broken: keep it for the next attempt
+      }
+      this.held.delete(id);
+      if (entry.kind !== "release") this.settled += entry.amount;
+      this.pending.delete(id);
+    }
+  }
+
   private async exclusive<T>(fn: () => Promise<T>): Promise<T> {
     const previous = this.queue;
     let release!: () => void;
@@ -220,7 +271,7 @@ export class SpendTracker {
     const file = this.ledgerPath;
     if (!file) return fn();
     mkdirSync(path.dirname(file), { recursive: true });
-    const release = await acquireFileLock(ledgerLockPath(file));
+    const release = await acquireFileLock(ledgerLockPath(file), lockTimeoutMs(this.env));
     try {
       return await fn();
     } finally {
@@ -236,6 +287,8 @@ export class SpendTracker {
     let fd: number | undefined;
     try {
       fd = openSync(file, "a");
+      // The file exists from here on: a later disappearance is not a fresh start.
+      this.ledgerSeen = true;
       const size = fstatSync(fd).size;
       try {
         // Every byte is checked: a short write that is fsynced anyway would
@@ -280,6 +333,9 @@ export class SpendTracker {
         // ledger clears the degraded flag in the same process (refresh throws
         // while the ledger is still unreadable).
         if (this.ledgerPath) this.refresh();
+        // A reservation whose outcome could not be recorded is retried here:
+        // this is the production caller of the retry-after-repair path.
+        this.flushPending();
         const cap = totalSpendCapBaseUnits(env);
         const current = this.total;
         if (current + amount > cap) {
@@ -303,6 +359,7 @@ export class SpendTracker {
         if (finalized) throw new Error(`Spend reservation ${id} is already finalized.`);
         await this.withLedgerLock(() => {
           if (this.ledgerPath) this.refresh();
+          this.flushPending();
           if (this.held.get(id) !== amount) {
             // A retry after a durable outcome: the append can reach the disk and
             // still be reported as failed (fsync error, lost ack). The ledger is
@@ -312,7 +369,15 @@ export class SpendTracker {
             if (durable !== undefined) throw new Error(`Spend reservation ${id} is already ${durable}.`);
             throw new Error(`Spend reservation ${id} is no longer in the ledger.`);
           }
-          this.append({ kind, id, amount });
+          try {
+            this.append({ kind, id, amount });
+          } catch (error) {
+            // The ledger write failed after the call left: keep the intended
+            // outcome so the next locked operation records it once the ledger
+            // is readable again (flushPending), instead of stranding it.
+            this.pending.set(id, { amount, kind });
+            throw error;
+          }
           this.held.delete(id);
           if (kind !== "release") this.settled += amount;
         });
@@ -477,7 +542,7 @@ export function ledgerLockPath(ledgerPath: string): string {
   }
 }
 
-async function acquireFileLock(lockPath: string): Promise<() => void> {
+async function acquireFileLock(lockPath: string, timeoutMs: number): Promise<() => void> {
   // Monotonic: a wall clock that steps back must not extend the wait forever.
   const started = performance.now();
   const owner: LockOwner = { pid: process.pid, token: randomUUID(), ts: Date.now() };
@@ -530,21 +595,33 @@ async function acquireFileLock(lockPath: string): Promise<() => void> {
     const elapsed = performance.now() - started;
     if (holder) {
       const holderAge = Math.max(0, Date.now() - holder.ts);
-      if (!processAlive(holder.pid) && breakStaleLock(lockPath, holder)) continue;
+      const holderAlive = processAlive(holder.pid);
+      if (!holderAlive && breakStaleLock(lockPath, holder)) continue;
       // A live holder is never broken by age: a suspended or slow process
       // keeps its lock and the waiter fails closed here.
-      if (elapsed > LOCK_TIMEOUT_MS) {
+      if (elapsed > timeoutMs) {
+        if (holderAlive) {
+          throw new Error(
+            `Refusing to spend: timed out after ${timeoutMs} ms waiting for the spend ledger lock ${lockPath}. ` +
+              `It was held by pid ${holder.pid} for ${Math.round(holderAge / 1000)} s. If the holder is stuck, stop it: ` +
+              "the lock is taken over automatically as soon as the process is gone.",
+          );
+        }
+        // The recorded holder is dead, but the lock could not be taken over
+        // (a contender replaced it first, or the rename failed): the file on
+        // disk may belong to someone else now, so never advise removing it.
         throw new Error(
-          `Refusing to spend: timed out after ${LOCK_TIMEOUT_MS} ms waiting for the spend ledger lock ${lockPath}. ` +
-            `It was held by pid ${holder.pid} for ${Math.round(holderAge / 1000)} s. If the holder is stuck, stop it or remove the lock file.`,
+          `Refusing to spend: timed out after ${timeoutMs} ms waiting for the spend ledger lock ${lockPath}. ` +
+            `Its recorded holder pid ${holder.pid} is gone, so the stale lock is taken over automatically: retry.`,
         );
       }
-    } else if (lockExists && elapsed > LOCK_TIMEOUT_MS) {
+    } else if (lockExists && elapsed > timeoutMs) {
       // Unreadable lock (EPERM/EACCES, IO error, a half-written owner): a live
       // holder may own it, so it is never broken by age - fail closed instead.
       throw new Error(
-        `Refusing to spend: timed out after ${LOCK_TIMEOUT_MS} ms waiting for the spend ledger lock ${lockPath}. ` +
-          "The lock file exists but its owner cannot be read. If no process holds it, remove the lock file manually.",
+        `Refusing to spend: timed out after ${timeoutMs} ms waiting for the spend ledger lock ${lockPath}. ` +
+          "The lock file exists but its owner cannot be read. A live holder may own it, so it is never removed automatically: " +
+          "find the process holding it and stop it if it is stuck; only after proving no process holds it, remove the lock file.",
       );
     }
     await delay(LOCK_RETRY_MS);

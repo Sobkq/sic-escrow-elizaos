@@ -13,6 +13,7 @@ import {
   assertWithinSpendCap,
   assertWriteAllowed,
   envFlag,
+  formatUsdc,
   guardedCall,
   parseUsdc,
   redactEnvValues,
@@ -103,8 +104,15 @@ describe("spend cap (SIC_MCP_MAX_TASK_USDC, default 5)", { concurrency: false },
     await post({ amountUsdc: "1" });
   });
 
-  test("when both forms are passed, the larger one is capped", async () => {
-    await assert.rejects(() => post({ amount: "1000000", amountUsdc: "6" }), /6\.000000 USDC/);
+  test("when both forms are passed, the call is refused before anything is reserved", async () => {
+    const caller = mockCaller({ text: "ok", isError: false });
+    const spend = new SpendTracker({});
+    await assert.rejects(
+      () => guardedCall(caller, "sic_post_task", { amount: "1000000", amountUsdc: "6" }, { env: {}, chainId: LOCAL, spend }),
+      /pass only one of amount .* or amountUsdc/,
+    );
+    assert.equal(caller.calls.length, 0, "the pair never reaches the server");
+    assert.equal(spend.total, 0n, "nothing was reserved for a call the server would reject");
   });
 
   test("env override: SIC_MCP_MAX_TASK_USDC=2 refuses 2.5 and accepts 2", async () => {
@@ -158,6 +166,29 @@ describe("spend cap (SIC_MCP_MAX_TASK_USDC, default 5)", { concurrency: false },
     assert.equal(parseUsdc("1.0000001"), null);
     assert.equal(parseUsdc("six"), null);
     assert.equal(parseUsdc("-1"), null);
+    // The edges the server also accepts (or rejects): pinned one by one.
+    assert.equal(parseUsdc("0"), 0n);
+    assert.equal(parseUsdc("0.000001"), 1n, "one base unit is the smallest amount");
+    assert.equal(parseUsdc("0.0000001"), null, "a seventh decimal is refused");
+    assert.equal(parseUsdc("1e6"), null, "exponent notation is not USDC");
+    assert.equal(parseUsdc("1,5"), null, "a comma is not a decimal point");
+    assert.equal(parseUsdc("007"), 7_000_000n, "leading zeros are tolerated by the server's parser too");
+    assert.equal(parseUsdc(" 1 "), 1_000_000n, "surrounding whitespace is trimmed");
+    const huge = "123456789012345678901234567890";
+    assert.equal(parseUsdc(huge), BigInt(huge) * 1_000_000n, "no Number precision loss for huge caps");
+  });
+
+  test("formatUsdc keeps the sign and pads both sides", () => {
+    assert.equal(formatUsdc(0n), "0.000000");
+    assert.equal(formatUsdc(1n), "0.000001");
+    assert.equal(formatUsdc(10_000_000n), "10.000000");
+    assert.equal(formatUsdc(-1n), "-0.000001", "a negative value never renders as 0.0000-1");
+    assert.equal(formatUsdc(-1_500_000n), "-1.500000");
+  });
+
+  test("cap boundary: exactly the per-task cap passes, one base unit over is refused", async () => {
+    await post({ amount: "5000000" });
+    await assert.rejects(() => post({ amount: "5000001" }), /5\.000001 USDC/);
   });
 
   test("direct assertWithinSpendCap: 6 USDC over the default is rejected", () => {

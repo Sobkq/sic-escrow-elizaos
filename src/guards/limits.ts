@@ -68,7 +68,9 @@ export function parseUsdc(value: string): bigint | null {
 
 export function formatUsdc(units: bigint): string {
   const scale = 10n ** BigInt(USDC_DECIMALS);
-  return `${units / scale}.${(units % scale).toString().padStart(USDC_DECIMALS, "0")}`;
+  const negative = units < 0n;
+  const absolute = negative ? -units : units;
+  return `${negative ? "-" : ""}${absolute / scale}.${(absolute % scale).toString().padStart(USDC_DECIMALS, "0")}`;
 }
 
 /** SIC_MCP_MAX_TASK_USDC (default 5 USDC) in base units; a malformed limit refuses every spend. */
@@ -99,6 +101,15 @@ export function assertKnownTool(name: string): void {
 
 /** Parsed amount fields of a sic_post_task call; throws on a present but malformed value. */
 function requestedAmounts(args: Record<string, unknown>): bigint[] {
+  // The server takes one amount: a call with both fields is refused before
+  // anything is reserved, so a reservation can never be stranded on a pair
+  // the server rejects (the amount would stay counted as unknown forever).
+  if (args.amount !== undefined && args.amountUsdc !== undefined) {
+    throw new Error(
+      "Refusing to post a task: pass only one of amount (integer base units) or amountUsdc (decimal USDC), not both. " +
+        "The server would reject the pair and the reservation would stay counted forever.",
+    );
+  }
   const requested: bigint[] = [];
   for (const field of ["amount", "amountUsdc"] as const) {
     const value = args[field];
@@ -236,10 +247,12 @@ export async function guardedCall(
       } catch (error) {
         // The call already left: a bookkeeping failure must not turn a real
         // on-chain outcome into an unlabelled failure (the agent would retry and
-        // spend twice). The reservation stays counted in memory either way.
+        // spend twice). The reservation stays counted in memory either way, and
+        // the id and amount are what an operator needs to reconcile it.
         text +=
-          `\n\nWARNING: the spend ledger could not record this ${outcome} (${redactEnvValues(errorMessage(error), env)}). ` +
-          "The amount stays counted against SIC_MCP_MAX_TOTAL_USDC until the ledger is fixed.";
+          `\n\nWARNING: the spend ledger could not record this ${outcome} for reservation ${reservation.id} ` +
+          `(${formatUsdc(reservation.amount)} USDC): ${redactEnvValues(errorMessage(error), env)}. ` +
+          "The amount stays counted against SIC_MCP_MAX_TOTAL_USDC until the ledger is fixed; it is retried on the next spend once the ledger is readable.";
       }
       if (outcome === "unknown") {
         // Unknown is never auto-released: hand the operator the reservation id
@@ -254,9 +267,20 @@ export async function guardedCall(
     return { ...result, text: redactEnvValues(text, env) };
   } catch (error) {
     // The call may have reached the server: keep the amount counted rather
-    // than let a retry spend it twice. A failed bookkeeping step must not
-    // replace the original error, and the reservation stays counted.
-    if (reservation) await reservation.unknown().catch(() => {});
+    // than let a retry spend it twice.
+    if (reservation) {
+      try {
+        await reservation.unknown();
+      } catch (bookkeeping) {
+        // Never swallow: a reservation without a durable outcome needs its id
+        // and amount in front of the operator. The original error stays first.
+        throw new Error(
+          `${redactEnvValues(errorMessage(error), env)}\n\nWARNING: the spend of ${formatUsdc(reservation.amount)} USDC could not be recorded as unknown ` +
+            `(reservation ${reservation.id}): ${redactEnvValues(errorMessage(bookkeeping), env)}. ` +
+            "It stays counted against SIC_MCP_MAX_TOTAL_USDC; it is retried on the next spend once the ledger is readable.",
+        );
+      }
+    }
     throw new Error(redactEnvValues(errorMessage(error), env));
   }
 }

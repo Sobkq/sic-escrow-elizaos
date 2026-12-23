@@ -19,7 +19,7 @@ import { fileURLToPath } from "node:url";
 import { createStdioMcpCaller, SIC_MCP_PACKAGE, sicMcpEntry, type McpToolCaller } from "../src/mcp.js";
 import { parseAnvilAccounts, type AnvilAccount } from "./anvil-accounts.js";
 import { transcriptToSvg } from "./render-svg.js";
-import { artifactsEnabled, publishArtifacts, type ArtifactFs } from "./transcript-store.js";
+import { artifactsEnabled, publishArtifacts, writeFailedLog, type ArtifactFs } from "./transcript-store.js";
 
 export const PACKAGE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -48,6 +48,11 @@ export function findRepoRoot(
 export const REPO_ROOT = findRepoRoot(PACKAGE_ROOT);
 export const UPSTREAM_ROOT = path.join(REPO_ROOT, "work", "upstream", "sic-escrow");
 export const UPSTREAM_REPO = "https://github.com/siccfo/sic-escrow";
+
+/** The missing-checkout error names the one command that fixes it, not just the path. */
+export function missingUpstreamError(root: string = UPSTREAM_ROOT): Error {
+  return new Error(`Missing upstream checkout at ${root}. Run \`npm run setup:demo\` to clone it and install its dependencies.`);
+}
 
 /** Version pinned in package.json - the one source, so a transcript never prints a stale one. */
 function pinnedMcpVersion(): string {
@@ -159,37 +164,98 @@ export function firstLine(text: string): string {
 }
 
 export type RunResult = { stdout: string; stderr: string };
-export type RunOutput = RunResult & { code: number };
-export type RunOptions = { cwd?: string; env?: NodeJS.ProcessEnv; timeoutMs?: number };
+export type RunOutput = RunResult & {
+  code: number;
+  /** Set when the child was killed by a signal (the timeout kill included). */
+  signal?: NodeJS.Signals | null;
+  /** Set when this run hit its timeout: the child was killed, not crashed. */
+  timedOut?: boolean;
+  /** Set when the child could not be spawned or killed: the platform error text. */
+  spawnError?: string;
+};
+export type RunOptions = { cwd?: string; env?: NodeJS.ProcessEnv; timeoutMs?: number; stage?: string };
+
+/** How long a child gets to exit after the timeout kill before it is force-killed. */
+const KILL_GRACE_MS = 5_000;
+
+function runLabel(command: string, args: readonly string[], stage?: string): string {
+  const invocation = `${command} ${args.join(" ")}`.trim();
+  return stage ? `${stage} (${invocation})` : invocation;
+}
+
+/**
+ * One failing run as one message: the stage, why it ended (timeout, spawn
+ * failure, signal or exit code) and the output tail collected so far - never
+ * just "exited with -1". Kept pure so every ending is pinned by a test.
+ */
+export function describeRunFailure(label: string, result: RunOutput, timeoutMs?: number): string {
+  const tail = (result.stderr || result.stdout).split(/\r?\n/).slice(-30).join("\n");
+  const reason = result.timedOut
+    ? `timed out after ${timeoutMs ?? 0} ms`
+    : result.spawnError
+      ? `failed to run: ${result.spawnError}`
+      : result.signal
+        ? `was killed by ${result.signal}`
+        : `exited with ${result.code}`;
+  return `${label} ${reason}${tail.trim() ? `\n${tail}` : ""}`;
+}
 
 /** Runs a command once and resolves with its output and exit code, whatever the code is. */
 function runChild(command: string, args: string[], options: RunOptions = {}): Promise<RunOutput> {
   return new Promise((resolve, reject) => {
+    const timeoutMs = options.timeoutMs;
+    const controller = timeoutMs ? new AbortController() : undefined;
+    const label = runLabel(command, args, options.stage);
+    let timedOut = false;
+    let timer: NodeJS.Timeout | undefined;
+    let killTimer: NodeJS.Timeout | undefined;
+    let stdout = "";
+    let stderr = "";
     const child = spawn(command, args, {
       cwd: options.cwd ?? PACKAGE_ROOT,
       env: options.env ?? process.env,
       stdio: ["ignore", "pipe", "pipe"],
-      signal: options.timeoutMs ? AbortSignal.timeout(options.timeoutMs) : undefined,
+      signal: controller?.signal,
     });
-    let stdout = "";
-    let stderr = "";
+    const cleanup = (): void => {
+      if (timer) clearTimeout(timer);
+      if (killTimer) clearTimeout(killTimer);
+    };
+    if (controller && timeoutMs) {
+      timer = setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+        // A child that ignores SIGTERM must not defeat the timeout: escalate once.
+        killTimer = setTimeout(() => child.kill("SIGKILL"), KILL_GRACE_MS);
+        killTimer.unref();
+      }, timeoutMs);
+    }
     child.stdout?.on("data", (chunk: Buffer) => {
       stdout += chunk.toString();
     });
     child.stderr?.on("data", (chunk: Buffer) => {
       stderr += chunk.toString();
     });
-    child.once("error", (error) => reject(new Error(`${command}: ${error.message}`)));
-    child.once("close", (code) => resolve({ code: code ?? -1, stdout, stderr }));
+    child.once("error", (error) => {
+      cleanup();
+      // A spawn/kill error is final, but the output collected so far is kept.
+      reject(new Error(describeRunFailure(label, { code: -1, stdout, stderr, timedOut, spawnError: error.message }, timeoutMs)));
+    });
+    child.once("close", (code, signal) => {
+      cleanup();
+      resolve({ code: code ?? -1, stdout, stderr, signal, timedOut });
+    });
   });
 }
 
-/** Runs a command and resolves with its output; rejects with the exit code and the stderr tail. */
+/**
+ * Runs a command and resolves with its output; rejects with the stage, the
+ * cause (timeout, spawn failure, signal or exit code) and the output tail.
+ */
 export async function run(command: string, args: string[], options: RunOptions = {}): Promise<RunResult> {
-  const { code, stdout, stderr } = await runChild(command, args, options);
-  if (code === 0) return { stdout, stderr };
-  const tail = (stderr || stdout).split(/\r?\n/).slice(-30).join("\n");
-  throw new Error(`${command} ${args.join(" ")} exited with ${code}\n${tail}`);
+  const result = await runChild(command, args, options);
+  if (result.code === 0 && !result.spawnError) return { stdout: result.stdout, stderr: result.stderr };
+  throw new Error(describeRunFailure(runLabel(command, args, options.stage), result, options.timeoutMs));
 }
 
 /** Runs a command that may legitimately fail (a probe for an expected revert) and keeps its output. */
@@ -243,7 +309,7 @@ export async function waitForRpc(rpcUrl: string): Promise<void> {
   const deadline = Date.now() + 20_000;
   while (Date.now() < deadline) {
     try {
-      await run("cast", ["chain-id", "--rpc-url", rpcUrl], { timeoutMs: 5_000 });
+      await run("cast", ["chain-id", "--rpc-url", rpcUrl], { timeoutMs: 5_000, stage: "wait for anvil" });
       return;
     } catch {
       await sleep(100);
@@ -254,7 +320,10 @@ export async function waitForRpc(rpcUrl: string): Promise<void> {
 
 /** Reads the escrow's feeBps straight from the contract - the demo must not trust a constant. */
 export async function readFeeBps(escrow: string, rpcUrl: string): Promise<bigint> {
-  const { stdout } = await run("cast", ["call", escrow, "feeBps()(uint256)", "--rpc-url", rpcUrl], { timeoutMs: 30_000 });
+  const { stdout } = await run("cast", ["call", escrow, "feeBps()(uint256)", "--rpc-url", rpcUrl], {
+    timeoutMs: 30_000,
+    stage: "read feeBps",
+  });
   const match = stdout.trim().match(/^(\d+)/);
   if (!match) throw new Error(`Unexpected cast output for feeBps(): ${stdout}`);
   return BigInt(match[1]);
@@ -263,6 +332,7 @@ export async function readFeeBps(escrow: string, rpcUrl: string): Promise<bigint
 export async function usdcBalance(usdc: string, account: string, rpcUrl: string): Promise<bigint> {
   const { stdout } = await run("cast", ["call", usdc, "balanceOf(address)(uint256)", account, "--rpc-url", rpcUrl], {
     timeoutMs: 30_000,
+    stage: "read balanceOf",
   });
   const match = stdout.trim().match(/^(\d+)/);
   if (!match) throw new Error(`Unexpected cast output for balanceOf(${account}): ${stdout}`);
@@ -452,6 +522,14 @@ export function createTranscript(options: FlushOptions, argv: readonly string[] 
         return;
       }
       const content = outcome === options.okOutcome ? [...lines, `outcome: ${outcome}`] : lines;
+      if (outcome !== options.okOutcome) {
+        // A failed run leaves durable evidence beside the untouched artifacts.
+        try {
+          writeFailedLog(options.transcriptPath, `${[...content, `outcome: ${outcome}`].join("\n")}\n`, options.fs);
+        } catch (error) {
+          console.error(`failed-run log not written: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      }
       const written = publishArtifacts(
         outcome,
         options.okOutcome,
@@ -463,6 +541,17 @@ export function createTranscript(options: FlushOptions, argv: readonly string[] 
       );
       if (!written) console.error(`transcript not written (${outcome})`);
     },
+  };
+}
+
+/**
+ * Sink for MCP child stderr: every line becomes a transcript line, so it is
+ * flushed into the transcript file (or the failed-run log) instead of dying
+ * with the console scrollback.
+ */
+export function transcriptStderrSink(transcript: Transcript): (text: string) => void {
+  return (text) => {
+    for (const line of text.split(/\r?\n/)) if (line.trim()) transcript.log(line);
   };
 }
 
@@ -558,7 +647,7 @@ export async function startDemo(transcript: Transcript, options: StartOptions): 
   log(`node ${process.version}; ${await versionOf("anvil")}; ${await versionOf("forge")}; ${MCP_PACKAGE} (pinned)`);
 
   if (await portInUse(Number(port))) throw new Error(`Port ${port} is already in use. Set ${options.portEnv} to a free port.`);
-  if (!existsSync(UPSTREAM_ROOT)) throw new Error(`Missing upstream checkout at ${UPSTREAM_ROOT}.`);
+  if (!existsSync(UPSTREAM_ROOT)) throw missingUpstreamError();
 
   let anvil: ChildProcess | undefined;
   let poster: McpToolCaller | undefined;
@@ -612,6 +701,7 @@ export async function startDemo(transcript: Transcript, options: StartOptions): 
       cwd: UPSTREAM_ROOT,
       env: { ...process.env, ["PRIVATE_KEY"]: deployer.privateKey },
       timeoutMs: 600_000,
+      stage: "forge deploy",
     });
     const { usdc, escrow } = readDeployedAddresses();
     log(`deployed usdc ${usdc} escrow ${escrow}`);
@@ -633,9 +723,12 @@ export async function startDemo(transcript: Transcript, options: StartOptions): 
         ? `starting three ${MCP_PACKAGE} servers over stdio (poster, worker, arbiter keys)`
         : `starting two ${MCP_PACKAGE} servers over stdio (separate signer keys)`,
     );
-    poster = await createStdioMcpCaller({ env: signerEnv(actors.poster.privateKey) });
-    worker = await createStdioMcpCaller({ env: signerEnv(actors.worker.privateKey) });
-    if (needsArbiter) arbiter = await createStdioMcpCaller({ env: signerEnv(accounts[2].privateKey) });
+    const mcpStderr = transcriptStderrSink(transcript);
+    poster = await createStdioMcpCaller({ env: signerEnv(actors.poster.privateKey), label: "poster", stderr: mcpStderr });
+    worker = await createStdioMcpCaller({ env: signerEnv(actors.worker.privateKey), label: "worker", stderr: mcpStderr });
+    if (needsArbiter) {
+      arbiter = await createStdioMcpCaller({ env: signerEnv(accounts[2].privateKey), label: "arbiter", stderr: mcpStderr });
+    }
 
     // Guard: the whole demo relies on public Anvil keys, so it must never run on a real chain.
     const chain = expectOk("sic_config", await callTool(poster, "sic_config", {}));

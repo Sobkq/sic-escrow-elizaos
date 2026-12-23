@@ -1,11 +1,20 @@
 /**
  * Publishes demo artifacts (transcript + SVG) only after a passing run, and as
- * one transaction: every file is staged to a temp sibling, the tracked files are
- * moved aside, and only then are the staged files renamed into place. Any
- * failure rolls the already-replaced files back from their backups, so a group
- * write never leaves a partial overwrite behind. A publish that was killed
- * between the two renames is repaired by the next one: the orphan backup is
- * restored before anything is written.
+ * one transaction: every file is written to a temp sibling and its CONTENT is
+ * fsynced there, the tracked files are moved aside, and only then are the
+ * staged files renamed into place. Any failure rolls the already-replaced
+ * files back from their backups, so a group write never leaves a partial
+ * overwrite behind.
+ *
+ * Durability is honest about the platform: content fsync happens before any
+ * rename, so a power loss can never leave a renamed target empty. The renames
+ * themselves are fsynced only where a directory can be opened (POSIX); Windows
+ * cannot fsync a directory, so there the rename durability is best effort.
+ *
+ * Recovery is per GROUP (transcript + SVG together), not per file: a publish
+ * killed between the renames is either rolled back to old-old or completed to
+ * new-new, never left as a mixed pair. Staging files still owned by a live
+ * process are left alone, so parallel runs do not delete each other's work.
  */
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
@@ -22,6 +31,8 @@ export type ArtifactFs = {
   exists(file: string): boolean;
   list(dir: string): string[];
   mtime(file: string): number;
+  /** fsyncs one file's content, so a later rename can never expose an empty file after a power loss. */
+  syncFile(file: string): void;
   /** Makes the renames in a directory durable; best effort where the platform cannot fsync a directory. */
   syncDir(dir: string): void;
 };
@@ -44,6 +55,16 @@ function syncDirectory(dir: string): void {
   }
 }
 
+/** fsyncs a file's content through a writable handle (Windows needs write access to flush). */
+function syncFile(file: string): void {
+  const fd = openSync(file, "r+");
+  try {
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+}
+
 const REAL_FS: ArtifactFs = {
   mkdir: (dir) => mkdirSync(dir, { recursive: true }),
   writeFile: (file, content) => writeFileSync(file, content),
@@ -52,6 +73,7 @@ const REAL_FS: ArtifactFs = {
   exists: (file) => existsSync(file),
   list: (dir) => readdirSync(dir),
   mtime: (file) => statSync(file).mtimeMs,
+  syncFile,
   syncDir: syncDirectory,
 };
 
@@ -64,47 +86,96 @@ function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-/**
- * Repairs what a killed publish left behind for one target. The commit
- * sequence is rename(target -> backup) then rename(staged -> target), so a
- * process killed in between leaves the target missing and the backup as the
- * only copy: the newest backup is renamed back, stale backups and the dead
- * run's staged temp files are removed. Called only by a run that is about to
- * publish, so a failed outcome still touches no tracked file.
- */
-function recoverArtifact(fs: ArtifactFs, target: string): void {
-  const dir = path.dirname(target);
-  let siblings: string[];
+/** True when the process exists; EPERM means it exists but belongs to another user. */
+function processAlive(pid: number): boolean {
   try {
-    siblings = fs.list(dir);
-  } catch {
-    return; // no directory yet: nothing to recover
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
   }
-  const base = path.basename(target);
-  const ours = (name: string, suffix: string) => name.startsWith(`${base}.`) && name.endsWith(suffix);
-  const backups = siblings.filter((name) => ours(name, ".bak"));
-  if (backups.length > 0) {
-    if (!fs.exists(target)) {
-      // The newest backup holds the target that existed last.
-      const newest = backups
-        .map((name) => ({ name, at: fs.mtime(path.join(dir, name)) }))
-        .sort((a, b) => a.at - b.at)
-        .at(-1);
-      if (newest) fs.rename(path.join(dir, newest.name), target);
+}
+
+type Staging = { name: string; pid?: number; mtime: number };
+
+/** The owner pid encoded in a staging name (`<base>.<pid>-<time>-<rand><suffix>`), if any. */
+function stagingPid(name: string, base: string): number | undefined {
+  const match = name.slice(base.length + 1).match(/^(\d+)-/);
+  return match ? Number(match[1]) : undefined;
+}
+
+type TargetStaging = { target: string; dir: string; base: string; backups: Staging[]; temps: Staging[] };
+
+/**
+ * Repairs what a killed publish left behind for one artifact GROUP. A publish
+ * commits by renaming every target to a backup and every staged temp into
+ * place, so the group's state is decided once, not file by file:
+ * - a missing target with a backup means the commit was killed mid-way: every
+ *   backup is restored, so the group is old-old again;
+ * - otherwise, if backups exist, the commit had finished its renames: a target
+ *   that still has staged content (no backup of its own yet) is completed from
+ *   its newest temp, so the group is new-new;
+ * - leftovers of runs that are gone are removed; staging of a live process is
+ *   never touched (a parallel run owns it).
+ * Called by every publish attempt (passing or not), so abandoned staging is
+ * cleaned up even when the current run fails.
+ */
+export function recoverArtifacts(
+  fs: ArtifactFs,
+  targets: readonly string[],
+  isAlive: (pid: number) => boolean = processAlive,
+): void {
+  const found: TargetStaging[] = [];
+  for (const target of targets) {
+    const dir = path.dirname(target);
+    const base = path.basename(target);
+    let siblings: string[];
+    try {
+      siblings = fs.list(dir);
+    } catch {
+      continue; // no directory yet: nothing to recover
     }
-    for (const name of backups) {
-      const file = path.join(dir, name);
+    const ours = siblings.filter((name) => name.startsWith(`${base}.`));
+    const entry = (name: string): Staging => ({ name, pid: stagingPid(name, base), mtime: fs.mtime(path.join(dir, name)) });
+    found.push({
+      target,
+      dir,
+      base,
+      backups: ours.filter((name) => name.endsWith(".bak")).map(entry),
+      temps: ours.filter((name) => name.endsWith(".tmp")).map(entry),
+    });
+  }
+  const live = (staging: Staging): boolean => staging.pid !== undefined && isAlive(staging.pid);
+  if (found.some((entry) => [...entry.backups, ...entry.temps].some(live))) return;
+
+  const newest = (staging: Staging[]): Staging | undefined => [...staging].sort((a, b) => a.mtime - b.mtime).at(-1);
+  const midCommit = found.some((entry) => entry.backups.length > 0 && !fs.exists(entry.target));
+  if (midCommit) {
+    for (const entry of found) {
+      const backup = newest(entry.backups);
+      if (backup) fs.rename(path.join(entry.dir, backup.name), entry.target);
+    }
+  } else if (found.some((entry) => entry.backups.length > 0)) {
+    for (const entry of found) {
+      const temp = entry.backups.length === 0 ? newest(entry.temps) : undefined;
+      if (temp) fs.rename(path.join(entry.dir, temp.name), entry.target);
+    }
+  }
+  for (const entry of found) {
+    const leftovers = [...entry.backups, ...entry.temps];
+    for (const staging of leftovers) {
+      const file = path.join(entry.dir, staging.name);
       if (fs.exists(file)) fs.remove(file);
     }
-    fs.syncDir(dir);
+    if (leftovers.length > 0) fs.syncDir(entry.dir);
   }
-  for (const name of siblings.filter((name) => ours(name, ".tmp"))) fs.remove(path.join(dir, name));
 }
 
 /**
  * Writes all artifacts when `outcome` equals `okOutcome`; returns false (and
- * writes nothing) otherwise. Throws when a write fails; targets already
- * replaced in this call are restored from their backups first.
+ * publishes nothing) otherwise. Abandoned staging is recovered first either
+ * way. Throws when a write fails; targets already replaced in this call are
+ * restored from their backups first.
  */
 export function publishArtifacts(
   outcome: string,
@@ -112,8 +183,8 @@ export function publishArtifacts(
   artifacts: Artifact[],
   fs: ArtifactFs = REAL_FS,
 ): boolean {
+  recoverArtifacts(fs, artifacts.map((artifact) => artifact.path));
   if (outcome !== okOutcome) return false;
-  for (const artifact of artifacts) recoverArtifact(fs, artifact.path);
   // The stamp names the temp and backup siblings: pid and time alone can
   // collide (two publishes in one millisecond), the random part cannot.
   const stamp = `${process.pid}-${Date.now()}-${randomBytes(4).toString("hex")}`;
@@ -122,9 +193,12 @@ export function publishArtifacts(
   try {
     for (const artifact of artifacts) {
       fs.mkdir(path.dirname(artifact.path));
+      // Registered before the write: a failed write or fsync still removes its temp.
       const temp = `${artifact.path}.${stamp}.tmp`;
-      fs.writeFile(temp, artifact.content);
       staged.push({ temp, target: artifact.path });
+      fs.writeFile(temp, artifact.content);
+      // The content is durable before it can be renamed into place.
+      fs.syncFile(temp);
     }
     for (const { temp, target } of staged) {
       const backup = fs.exists(target) ? `${target}.${stamp}.bak` : undefined;
@@ -156,4 +230,18 @@ export function publishArtifacts(
   } finally {
     for (const { temp } of staged) fs.remove(temp);
   }
+}
+
+/**
+ * Writes a failed run's output next to the tracked transcript
+ * (`<target>.failed.log`), content fsynced: a failure leaves durable evidence
+ * on disk instead of only console text. It never touches the tracked file.
+ * Returns the path written.
+ */
+export function writeFailedLog(target: string, content: string, fs: ArtifactFs = REAL_FS): string {
+  const file = `${target}.failed.log`;
+  fs.mkdir(path.dirname(file));
+  fs.writeFile(file, content);
+  fs.syncFile(file);
+  return file;
 }

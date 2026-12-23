@@ -63,6 +63,18 @@ describe("total spend cap (SIC_MCP_MAX_TOTAL_USDC, default 10)", { concurrency: 
     assert.equal(spend.total, 5_000_000n);
   });
 
+  test("total cap boundary: exactly the cap passes, one base unit over is refused", async (t) => {
+    const dir = tempDir(t);
+    const env = { SIC_SPEND_LEDGER: path.join(dir, "spend.jsonl"), SIC_MCP_MAX_TOTAL_USDC: "5", SIC_MCP_MAX_TASK_USDC: "5" };
+    const caller = mockCaller(REAL);
+    const spend = new SpendTracker(env);
+    await post(caller, spend, { amount: "5000000" }, env);
+    assert.equal(spend.total, 5_000_000n, "the cap is inclusive");
+    await assert.rejects(() => post(caller, spend, { amount: "1" }, env), /would exceed SIC_MCP_MAX_TOTAL_USDC 5\.000000/);
+    assert.equal(caller.calls.length, 1, "one base unit over never reaches the server");
+    assert.equal(spend.total, 5_000_000n);
+  });
+
   test("total spend: the JSONL ledger survives a restart", async (t) => {
     const dir = tempDir(t);
     const env = { SIC_SPEND_LEDGER: path.join(dir, "spend.jsonl"), SIC_MCP_MAX_TASK_USDC: "6" };
@@ -317,5 +329,81 @@ describe("total spend cap (SIC_MCP_MAX_TOTAL_USDC, default 10)", { concurrency: 
     const legacy = new SpendTracker({ SIC_SPEND_LEDGER: file });
     assert.equal(legacy.degraded, false, "a line with no kind is the legacy spend format");
     assert.equal(legacy.total, 5_000_000n);
+  });
+
+  test("ledger: a ledger deleted between reserve and settle fails closed, not silently to zero", async (t) => {
+    const dir = tempDir(t);
+    const file = path.join(dir, "spend.jsonl");
+    const env = { SIC_SPEND_LEDGER: file };
+    const spend = new SpendTracker(env);
+    const reservation = await spend.reserve(5_000_000n);
+    rmSync(file); // an operator (or a cleanup job) deleted the ledger mid-process
+    await assert.rejects(() => reservation.settle(), /disappeared while in use/);
+    assert.equal(spend.degraded, true, "a vanished ledger disables writes instead of reading as zero");
+    assert.equal(spend.total, 5_000_000n, "the reservation is still counted");
+  });
+
+  test("settle failure: the WARNING names the reservation and the amount", async (t) => {
+    const dir = tempDir(t);
+    const file = path.join(dir, "spend.jsonl");
+    const env = { SIC_SPEND_LEDGER: file };
+    const spend = new SpendTracker(env);
+    let reservationId = "";
+    const caller = mockCaller(() => {
+      const first = JSON.parse(readFileSync(file, "utf8").trim().split("\n")[0] ?? "{}") as { id?: string };
+      reservationId = first.id ?? "";
+      writeFileSync(file, "corrupted by a crash\n");
+      return { text: '{"taskId":"42"}', isError: false };
+    });
+    const result = await post(caller, spend, { amountUsdc: "1" }, env);
+    assert.notEqual(reservationId, "", "the reservation id was read from the ledger");
+    assert.match(result.text, new RegExp(`reservation ${reservationId}`), "the operator gets the id");
+    assert.match(result.text, /1\.000000 USDC/, "and the amount");
+    assert.match(result.text, /WARNING: the spend ledger could not record this settle/);
+    assert.equal(spend.total, 1_000_000n, "the amount stays counted");
+  });
+
+  test("transport error: a failed unknown bookkeeping is reported, not swallowed", async (t) => {
+    const dir = tempDir(t);
+    const file = path.join(dir, "spend.jsonl");
+    const env = { SIC_SPEND_LEDGER: file };
+    const spend = new SpendTracker(env);
+    let reservationId = "";
+    const caller = mockCaller(() => {
+      const first = JSON.parse(readFileSync(file, "utf8").trim().split("\n")[0] ?? "{}") as { id?: string };
+      reservationId = first.id ?? "";
+      writeFileSync(file, "corrupted by a crash\n");
+      throw new Error("socket hang up");
+    });
+    await assert.rejects(
+      () => post(caller, spend, { amountUsdc: "1" }, env),
+      (error: Error) => {
+        assert.match(error.message, /socket hang up/, "the original error stays first");
+        assert.match(error.message, /could not be recorded as unknown/);
+        assert.match(error.message, new RegExp(`reservation ${reservationId}`));
+        assert.match(error.message, /1\.000000 USDC/);
+        return true;
+      },
+    );
+    assert.equal(spend.total, 1_000_000n);
+  });
+
+  test("settle: a failed outcome is retried by the next spend after the ledger is repaired", async (t) => {
+    const dir = tempDir(t);
+    const file = path.join(dir, "spend.jsonl");
+    const env = { SIC_SPEND_LEDGER: file };
+    const spend = new SpendTracker(env);
+    const reservation = await spend.reserve(5_000_000n);
+    const intact = readFileSync(file, "utf8");
+    writeFileSync(file, "corrupted by a crash\n");
+    await assert.rejects(() => reservation.settle(), /unreadable/);
+    writeFileSync(file, intact); // the operator repairs the ledger
+    // No manual retry: the next spend is the production caller of the retry.
+    await spend.reserve(1_000_000n);
+    const restarted = new SpendTracker(env);
+    assert.equal(restarted.degraded, false);
+    assert.equal(restarted.total, 6_000_000n, "the pending settle was recorded by the next spend");
+    await reservation.settle(); // already durable: a no-op, not a second line
+    assert.equal(readFileSync(file, "utf8").trim().split("\n").length, 3, "reserve + settle + reserve");
   });
 });

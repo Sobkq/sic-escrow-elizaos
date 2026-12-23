@@ -2,11 +2,15 @@
 // connect and listTools. The client is a fake, so no server or slow stdio round
 // trip is involved.
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import path from "node:path";
 import { describe, test } from "node:test";
 import {
   createStdioMcpCaller,
   DEFAULT_MCP_TIMEOUT_MS,
+  labeledStderr,
+  MAX_TIMER_MS,
   mcpChildEnv,
   mcpTimeoutMs,
   redactedStderr,
@@ -15,6 +19,30 @@ import {
   sicMcpServerParams,
   type McpClientLike,
 } from "../src/mcp.js";
+import { redactEnvValues } from "../src/guards/redact.js";
+
+/** Every SIC_* name the installed (pinned) MCP server mentions, read from its dist. */
+function installedSicMcpEnvNames(): string[] {
+  const require = createRequire(import.meta.url);
+  let dir: string;
+  try {
+    dir = path.dirname(require.resolve("sic-escrow-mcp/package.json"));
+  } catch {
+    // Older package exports: walk up from the main entry to its package root.
+    dir = path.dirname(require.resolve("sic-escrow-mcp"));
+    while (!existsSync(path.join(dir, "package.json"))) dir = path.dirname(dir);
+  }
+  const names = new Set<string>();
+  const walk = (current: string): void => {
+    for (const entry of readdirSync(current, { withFileTypes: true })) {
+      const full = path.join(current, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (entry.name.endsWith(".js")) for (const match of readFileSync(full, "utf8").matchAll(/SIC_[A-Z0-9_]+/g)) names.add(match[0]);
+    }
+  };
+  walk(dir);
+  return [...names].sort();
+}
 
 describe("MCP call timeout", { concurrency: false }, () => {
   test("defaults to 60000 ms", () => {
@@ -29,6 +57,13 @@ describe("MCP call timeout", { concurrency: false }, () => {
 
   test("SIC_MCP_TIMEOUT_MS overrides the default", () => {
     assert.equal(mcpTimeoutMs({ SIC_MCP_TIMEOUT_MS: "1500" }), 1500);
+  });
+
+  test("a timeout above 2^31-1 is refused with a message, never silently disabled", () => {
+    assert.equal(MAX_TIMER_MS, 2 ** 31 - 1);
+    assert.equal(mcpTimeoutMs({ SIC_MCP_TIMEOUT_MS: String(MAX_TIMER_MS) }), MAX_TIMER_MS);
+    assert.throws(() => mcpTimeoutMs({ SIC_MCP_TIMEOUT_MS: String(MAX_TIMER_MS + 1) }), /SIC_MCP_TIMEOUT_MS=2147483648 is too large/);
+    assert.throws(() => mcpTimeoutMs({ SIC_MCP_TIMEOUT_MS: "1e10" }), /too large.*2\^31-1/);
   });
 
   test("createStdioMcpCaller passes the timeout to client.callTool", async () => {
@@ -86,6 +121,30 @@ describe("MCP call timeout", { concurrency: false }, () => {
     assert.equal(env.RANDOM_VAR, undefined);
   });
 
+  test("SIC_CHILD_ENV is pinned exactly: a new SIC_* name must be a deliberate decision", () => {
+    assert.deepEqual([...SIC_CHILD_ENV].sort(), [
+      "SIC_ESCROW_ADDRESS",
+      "SIC_MAINNET",
+      "SIC_MCP_ALLOW_WRITES",
+      "SIC_MCP_MAX_TASK_USDC",
+      "SIC_MCP_MAX_TOTAL_USDC",
+      "SIC_MCP_TIMEOUT_MS",
+      "SIC_PRIVATE_KEY",
+      "SIC_RPC_TIMEOUT_MS",
+      "SIC_RPC_URL",
+      "SIC_SPEND_LEDGER",
+      "SIC_USDC_ADDRESS",
+    ]);
+  });
+
+  test("every SIC_* name the installed MCP server reads is forwarded", () => {
+    const read = installedSicMcpEnvNames();
+    assert.ok(read.length > 0, "the server dist was found and mentions SIC_* names");
+    for (const name of read) assert.ok(SIC_CHILD_ENV.has(name), `${name} is read by sic-escrow-mcp but not forwarded`);
+    const env = Object.fromEntries([...SIC_CHILD_ENV].map((name) => [name, `value of ${name}`]));
+    for (const [name, value] of Object.entries(mcpChildEnv(env))) assert.equal(value, `value of ${name}`, `${name} is forwarded`);
+  });
+
   test("mcp-smoke forwards the plugin's child env, never process.env", () => {
     const smoke = readFileSync(new URL("../scripts/mcp-smoke.mjs", import.meta.url), "utf8");
     assert.match(smoke, /mcpChildEnv/);
@@ -121,6 +180,26 @@ describe("MCP call timeout", { concurrency: false }, () => {
     const out = written.join("");
     assert.equal(out, "worker failed with key [redacted]\nplain line\n");
     assert.ok(!out.includes(key));
+  });
+
+  test("child stderr is labeled with its signer and stays redacted", () => {
+    const key = `0x${"ab".repeat(32)}`;
+    const written: string[] = [];
+    const forward = labeledStderr({ SIC_PRIVATE_KEY: key }, "poster", (text) => written.push(text));
+    forward(`worker failed with key ${key}\nsecond line\n`);
+    forward(Buffer.from("no newline"));
+    const out = written.join("");
+    assert.equal(out, "[mcp poster] worker failed with key [redacted]\n[mcp poster] second line\n[mcp poster] no newline");
+    assert.ok(!out.includes(key));
+  });
+
+  test("proxy credentials (userinfo) never reach a log line", () => {
+    const https = "http://proxy-user:s3cret-pass@proxy.example:8080";
+    const socks = "socks5://proxy-user:s3cret-pass@proxy.example:1080";
+    const out = redactEnvValues(`via ${https} then ${socks} then retried`, { HTTPS_PROXY: https, ALL_PROXY: socks });
+    assert.ok(!out.includes("s3cret-pass"));
+    assert.ok(!out.includes("proxy-user"));
+    assert.match(out, /proxy\.example/);
   });
 
   test("the default command runs the pinned local sic-escrow-mcp, never npx", () => {

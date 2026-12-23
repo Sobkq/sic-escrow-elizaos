@@ -24,7 +24,7 @@ SIC_USDC_ADDRESS=0x5FbDB2315678afecb367f032d93F642f64180aa3               # fres
 
 <!-- claim: documented-addresses-well-formed -->
 
-The same names can be set in the ElizaOS character settings; character `SIC_*` settings are merged over `process.env` (explicit plugin options win over both) and only `SIC_*` plus a small system allowlist is forwarded to the MCP child process.
+The same names - except `SIC_PRIVATE_KEY`, which the plugin never reads from character settings - can be set in the ElizaOS character settings<!-- claim: private-key-not-from-settings -->; character `SIC_*` settings are merged over `process.env` (explicit plugin options win over both) and only `SIC_*` plus a small system allowlist is forwarded to the MCP child process.
 
 Chain 8453 (Base mainnet) additionally requires `SIC_MAINNET=true`.<!-- claim: mainnet-chain-id-8453 -->
 

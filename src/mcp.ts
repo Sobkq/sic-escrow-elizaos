@@ -21,21 +21,38 @@ export type SicMcpOptions = {
   command?: string;
   args?: string[];
   env?: NodeJS.ProcessEnv;
+  /** Signer name for this server (poster, worker, arbiter...), prefixed to its stderr. */
+  label?: string;
+  /** Where the redacted, labeled child stderr goes; process.stderr by default. */
+  stderr?: (text: string) => void;
 };
 
 /** One MCP call never waits forever: 60 s unless SIC_MCP_TIMEOUT_MS says otherwise. */
 export const DEFAULT_MCP_TIMEOUT_MS = 60_000;
 
 /**
+ * setTimeout stores its delay in a signed 32-bit int: a larger value fires
+ * after 1 ms instead, which would silently disable every timeout.
+ */
+export const MAX_TIMER_MS = 2 ** 31 - 1;
+
+/**
  * Timeout for one MCP call in ms. `SIC_MCP_TIMEOUT_MS` must be a positive
  * number; unset, empty or invalid values fall back to the 60 s default (a
- * timeout is a safety net, so a typo must not disable it).
+ * timeout is a safety net, so a typo must not disable it). A value above
+ * MAX_TIMER_MS is refused with an error instead: it would disable the timer.
  */
 export function mcpTimeoutMs(env: Record<string, string | undefined> = process.env): number {
   const raw = env.SIC_MCP_TIMEOUT_MS?.trim();
   if (!raw) return DEFAULT_MCP_TIMEOUT_MS;
   const parsed = Number(raw);
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_MCP_TIMEOUT_MS;
+  if (!Number.isFinite(parsed) || parsed <= 0) return DEFAULT_MCP_TIMEOUT_MS;
+  if (parsed > MAX_TIMER_MS) {
+    throw new Error(
+      `SIC_MCP_TIMEOUT_MS=${raw} is too large: the maximum is ${MAX_TIMER_MS} ms (2^31-1); setTimeout would fire after 1 ms and disable the timeout.`,
+    );
+  }
+  return parsed;
 }
 
 /**
@@ -227,6 +244,27 @@ export function redactedStderr(
 }
 
 /**
+ * Stderr of one MCP child, redacted and labeled with its signer: three server
+ * processes in one demo must stay distinguishable in the log, and a crash
+ * trace must never print a private key or proxy password.
+ */
+export function labeledStderr(
+  env: NodeJS.ProcessEnv,
+  label: string,
+  sink: (text: string) => void = (text) => process.stderr.write(text),
+): (chunk: Buffer | string) => void {
+  const prefix = `[mcp ${label}] `;
+  return (chunk) => {
+    const text = redactEnvValues(String(chunk), env);
+    const lines = text.split(/\r?\n/);
+    const trailing = lines.pop() ?? "";
+    const labeled = lines.map((line) => `${prefix}${line}\n`).join("");
+    const tail = trailing === "" ? "" : `${prefix}${trailing}`;
+    if (labeled || tail) sink(labeled + tail);
+  };
+}
+
+/**
  * The plugin's own version, read from the manifest next to the running module
  * (`src/` in tests, `dist/` when built - both one level below the package
  * root): the MCP client handshake must never drift from the published package.
@@ -246,7 +284,7 @@ export function pluginVersion(): string {
 async function connectStdio(options: SicMcpOptions, timeoutMs: number): Promise<McpClientLike> {
   const env = { ...process.env, ...options.env };
   const transport = new StdioClientTransport({ ...sicMcpServerParams(options), stderr: "pipe" });
-  transport.stderr?.on("data", redactedStderr(env));
+  transport.stderr?.on("data", labeledStderr(env, options.label ?? "server", options.stderr));
   const client = new Client({ name: "sic-elizaos-plugin", version: pluginVersion() });
   await withTimeout(client.connect(transport), timeoutMs, "MCP connect", () => {
     void transport.close();

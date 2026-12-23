@@ -16,6 +16,7 @@ import {
   assertPinned,
   callTool,
   createTranscript,
+  describeRunFailure,
   encodeWord,
   expectExact,
   expectOk,
@@ -26,13 +27,17 @@ import {
   firstLine,
   fmt,
   missingDeps,
+  missingUpstreamError,
   parseFoundryLock,
   portInUse,
   readDeployedAddresses,
   reasonMatches,
   requireNode,
+  run,
   runDemo,
+  transcriptStderrSink,
   type Balances,
+  type RunOutput,
   type Transcript,
 } from "../../scripts/agent-harness.js";
 import { mockCaller } from "../mock.js";
@@ -79,6 +84,15 @@ describe("harness amounts", () => {
     assert.equal(feeOf(TASK_AMOUNT, 0n), 0n);
     assert.equal(feeOf(TASK_AMOUNT, 100n), 10_000n);
     assert.equal(feeOf(600_000n, 50n), 3_000n);
+  });
+
+  test("feeOf truncates a non-integer division like the contract (never rounds up)", () => {
+    // 1_000_001 * 50 / 10_000 = 5000.005: floor keeps 5000, a ceil mutant would take 5001.
+    assert.equal(feeOf(1_000_001n, 50n), 5_000n);
+    // 999_999 * 50 / 10_000 = 4999.995
+    assert.equal(feeOf(999_999n, 50n), 4_999n);
+    // 1 unit of 1 bps is below one base unit: no fee at all.
+    assert.equal(feeOf(1n, 1n), 0n);
   });
 
   test("fmt renders signed USDC with fixed six decimals", () => {
@@ -219,6 +233,51 @@ describe("harness MCP helpers", () => {
     assert.deepEqual(transcript.failures, []);
     assertDeltas(transcript, start, end, { poster: -2n, worker: 1n, treasury: 0n, escrow: 0n });
     assert.deepEqual(transcript.failures, ["poster delta"]);
+  });
+});
+
+describe("run()", () => {
+  test("a timeout names the stage and keeps the collected output", async () => {
+    await assert.rejects(
+      () =>
+        run(process.execPath, ["-e", "console.log('partial out'); console.error('partial err'); setTimeout(() => {}, 60000)"], {
+          timeoutMs: 1_000,
+          stage: "slow stage",
+        }),
+      (error: Error) => {
+        assert.match(error.message, /slow stage \(.*-e/);
+        assert.match(error.message, /timed out after 1000 ms/);
+        assert.doesNotMatch(error.message, /exited with -1/);
+        assert.match(error.message, /partial err/, "the stderr collected before the kill is kept");
+        return true;
+      },
+    );
+  });
+
+  test("a normal run still resolves with its output", async () => {
+    const { stdout, stderr } = await run(process.execPath, ["-e", "console.log('out'); console.error('err')"], { timeoutMs: 30_000 });
+    assert.match(stdout, /out/);
+    assert.match(stderr, /err/);
+  });
+
+  test("a spawn failure keeps the output collected so far", () => {
+    const timeout: RunOutput = { code: -1, stdout: "console line", stderr: "", timedOut: true };
+    assert.match(describeRunFailure("forge deploy (forge script)", timeout, 600_000), /forge deploy \(forge script\) timed out after 600000 ms/);
+    assert.match(describeRunFailure("forge deploy (forge script)", timeout, 600_000), /console line/);
+    const spawnFailure: RunOutput = { code: -1, stdout: "chunk before the error", stderr: "warn", spawnError: "spawn nope ENOENT" };
+    const message = describeRunFailure("nope", spawnFailure);
+    assert.match(message, /nope failed to run: spawn nope ENOENT/);
+    assert.match(message, /chunk before the error|warn/);
+    const killed: RunOutput = { code: -1, stdout: "", stderr: "", signal: "SIGKILL" };
+    assert.match(describeRunFailure("worker", killed), /worker was killed by SIGKILL/);
+    assert.match(describeRunFailure("worker", { code: 3, stdout: "oops", stderr: "" }), /worker exited with 3\noops/);
+  });
+});
+
+describe("missing prerequisites", () => {
+  test("the missing upstream checkout points at setup:demo", () => {
+    assert.match(missingUpstreamError().message, /npm run setup:demo/);
+    assert.match(missingUpstreamError("C:\\demo\\upstream").message, /C:\\demo\\upstream/);
   });
 });
 
@@ -371,6 +430,27 @@ describe("transcript publishing", () => {
     const transcript = quietTranscript(dir, ["node", "test", "--no-write"]);
     transcript.flush("OK");
     assert.equal(existsSync(path.join(dir, "demo.log")), false);
+  });
+
+  test("a failed outcome leaves a .failed.log with the outcome, and never touches the tracked files", (t) => {
+    const dir = tempDir(t);
+    writeFileSync(path.join(dir, "demo.log"), "GOOD RUN\n");
+    const transcript = quietTranscript(dir);
+    transcript.log("bad run line");
+    transcript.flush("FAILED: boom");
+    assert.equal(readFileSync(path.join(dir, "demo.log"), "utf8"), "GOOD RUN\n");
+    const failed = readFileSync(path.join(dir, "demo.log.failed.log"), "utf8");
+    assert.match(failed, /bad run line/);
+    assert.match(failed, /outcome: FAILED: boom/);
+  });
+
+  test("MCP child stderr becomes transcript lines and reaches the flushed file", (t) => {
+    const dir = tempDir(t);
+    const transcript = quietTranscript(dir);
+    transcriptStderrSink(transcript)("[mcp poster] signing failed\n[mcp poster] second\n");
+    assert.deepEqual(transcript.lines, ["[mcp poster] signing failed", "[mcp poster] second"]);
+    transcript.flush("OK");
+    assert.match(readFileSync(path.join(dir, "demo.log"), "utf8"), /\[mcp poster\] signing failed\n\[mcp poster\] second\n/);
   });
 });
 

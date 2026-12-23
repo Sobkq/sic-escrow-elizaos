@@ -20,11 +20,13 @@ import {
   SIC_WRITE_TOOL_NAMES,
   guardedCall,
   redactEnvValues,
+  rpcChainId,
   rpcTimeoutMs,
   spendCapBaseUnits,
   totalSpendCapBaseUnits,
   SpendTracker,
 } from "../src/guards.js";
+import { sicSettingsFromRuntime } from "../src/service.js";
 import { createSicPlugin, type SicPluginRole } from "../src/plugin.js";
 import { mainnetCallerOptions } from "../scripts/mainnet-check.js";
 import { transcriptToSvg } from "../scripts/render-svg.js";
@@ -156,11 +158,32 @@ const CLAIMS: Record<string, Claim> = {
     assert.equal(mcpTimeoutMs({ SIC_MCP_TIMEOUT_MS: "not-a-number" }), 60_000);
     assert.equal(mcpTimeoutMs({ SIC_MCP_TIMEOUT_MS: "1500" }), 1500);
   }),
-  "rpc-timeout-15s": check(() => {
+  "rpc-timeout-15s": check(async () => {
     assert.equal(DEFAULT_RPC_TIMEOUT_MS, 15_000);
     assert.equal(rpcTimeoutMs({}), 15_000);
+    // Unusable values keep the safe default; a value above the Node timer limit
+    // would otherwise fire after 1 ms and disable the timeout net.
+    for (const raw of ["not-a-number", "0", "-5", "2147483648"]) {
+      assert.equal(rpcTimeoutMs({ SIC_RPC_TIMEOUT_MS: raw }), 15_000, raw);
+    }
+    assert.equal(rpcTimeoutMs({ SIC_RPC_TIMEOUT_MS: "2147483647" }), 2_147_483_647, "the last representable delay");
+    assert.equal(rpcTimeoutMs({ SIC_RPC_TIMEOUT_MS: "2500" }), 2_500, "a valid value overrides the default");
+    // A direct caller cannot hand the timer a delay it cannot represent either.
+    const fetchImpl = (async () => new Response(JSON.stringify({ result: "0x2105" }), { status: 200 })) as unknown as typeof fetch;
+    assert.equal(await rpcChainId("https://rpc.example", fetchImpl, Number.POSITIVE_INFINITY), 8453);
+    assert.equal(await rpcChainId("https://rpc.example", fetchImpl, Number.NaN), 8453);
   }),
   "node-floor-24": check(() => assert.equal(PACKAGE_JSON.engines?.node, ">=24")),
+  "private-key-not-from-settings": check(() => {
+    // Character settings are plugin config: a signing key there is ignored.
+    const key = `0x${"ab".repeat(32)}`;
+    const settings: Record<string, string> = { SIC_PRIVATE_KEY: key, SIC_RPC_URL: "http://127.0.0.1:8545" };
+    const runtime = {
+      character: { settings },
+      getSetting: (name: string) => settings[name] ?? null,
+    } as unknown as Parameters<typeof sicSettingsFromRuntime>[0];
+    assert.deepEqual(sicSettingsFromRuntime(runtime), { SIC_RPC_URL: "http://127.0.0.1:8545" });
+  }),
   "mcp-pinned-010": check(() => assert.equal(PACKAGE_JSON.dependencies?.["sic-escrow-mcp"], "0.1.0")),
   "npx-sic-escrow-mcp": check(() => {
     // The bounty rules ask for the literal command; it must also name the
@@ -221,6 +244,19 @@ const CLAIMS: Record<string, Claim> = {
       guardedCall(callerOf(async () => { throw new Error("socket closed"); }), "sic_post_task", ONE_USDC, { ...GUARDED_ENV, spend }),
     );
     assert.equal(spend.total, 1_000_000n);
+  }),
+  "iserror-wins-over-dryrun": check(async () => {
+    // The body claims a dry run, but the call failed: isError is read first, so
+    // the amount stays counted - a failed call's body is no proof of no-send.
+    const spend = new SpendTracker({});
+    const result = await guardedCall(
+      callerOf(async () => ({ text: JSON.stringify({ dryRun: true }), isError: true })),
+      "sic_post_task",
+      ONE_USDC,
+      { ...GUARDED_ENV, spend },
+    );
+    assert.equal(spend.total, 1_000_000n);
+    assert.match(result.text, /unknown/);
   }),
 
   // redaction boundary

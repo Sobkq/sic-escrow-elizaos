@@ -10,11 +10,11 @@ export function errorMessage(error: unknown): string {
 const SECRET_ENV_NAME = /(?:PRIVATE|SECRET|SEED|MNEMONIC|PASSWORD|PASSPHRASE|API_?KEY|ACCESS_?KEY|(?<![A-Z])AUTH(?![A-Z])|AUTHORIZATION|TOKEN)/i;
 /** Names ending like this are secret whatever the value length (a short SIC_API_KEY is still a key). */
 const SECRET_ENV_SUFFIX = /(?:_KEY|_TOKEN|_SECRET|_PRIVATE_KEY)$/i;
-/** Env names whose value is an endpoint URL; its path or query often carries an API key. */
-const ENDPOINT_ENV_NAME = /(?:URL|URI|RPC|ENDPOINT|PROVIDER)/i;
+/** Env names whose value is an endpoint URL; its path, query or userinfo often carries a credential. */
+const ENDPOINT_ENV_NAME = /(?:URL|URI|RPC|ENDPOINT|PROVIDER|PROXY)/i;
 const HEX_32_BYTES = /^(?:0[xX])?[0-9a-fA-F]{64}$/;
 const URL_SCHEME = /^[a-z][a-z0-9+.-]*:\/\//i;
-const ENDPOINT_PROTOCOLS = new Set(["http:", "https:", "ws:", "wss:"]);
+const ENDPOINT_PROTOCOLS = new Set(["http:", "https:", "ws:", "wss:", "socks:", "socks4:", "socks4a:", "socks5:", "socks5h:"]);
 /** Below this length a secret is only redacted as a whole token: a bare substring match would mangle every word. */
 const SHORT_SECRET_LENGTH = 8;
 /**
@@ -43,7 +43,8 @@ export function redactEndpointUrl(value: string): string {
   if (!ENDPOINT_PROTOCOLS.has(url.protocol)) return value;
   const beyondOrigin =
     url.username !== "" || url.password !== "" || (url.pathname !== "" && url.pathname !== "/") || url.search !== "" || url.hash !== "";
-  return beyondOrigin ? `${url.origin}/[redacted]` : value;
+  // `url.origin` is "null" for non-special schemes (socks proxies): keep the host explicitly.
+  return beyondOrigin ? `${url.protocol}//${url.host}/[redacted]` : value;
 }
 
 function secretEnvValues(env: NodeJS.ProcessEnv): string[] {

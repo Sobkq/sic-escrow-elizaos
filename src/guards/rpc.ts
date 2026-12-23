@@ -5,12 +5,22 @@ export type ChainIdProbe = () => Promise<number>;
 /** One RPC round trip never waits forever: 15 s unless the caller says otherwise. */
 export const DEFAULT_RPC_TIMEOUT_MS = 15_000;
 
-/** SIC_RPC_TIMEOUT_MS (default 15 s); unset or invalid values keep the safe default. */
+/**
+ * Largest delay a Node timer can represent (2^31 - 1 ms). A bigger value does
+ * not wait longer: setTimeout warns and fires after 1 ms, which would abort
+ * every RPC call immediately and quietly disable the timeout net.
+ */
+const MAX_RPC_TIMEOUT_MS = 2_147_483_647;
+
+/**
+ * SIC_RPC_TIMEOUT_MS (default 15 s); unset, non-numeric, non-positive or
+ * oversized values keep the safe default.
+ */
 export function rpcTimeoutMs(env: NodeJS.ProcessEnv = process.env): number {
   const raw = env.SIC_RPC_TIMEOUT_MS?.trim();
   if (!raw) return DEFAULT_RPC_TIMEOUT_MS;
   const parsed = Number(raw);
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_RPC_TIMEOUT_MS;
+  return Number.isFinite(parsed) && parsed > 0 && parsed <= MAX_RPC_TIMEOUT_MS ? parsed : DEFAULT_RPC_TIMEOUT_MS;
 }
 
 /**
@@ -23,7 +33,10 @@ export async function rpcChainId(
   fetchImpl: typeof fetch = fetch,
   timeoutMs: number = DEFAULT_RPC_TIMEOUT_MS,
 ): Promise<number> {
-  const signal = AbortSignal.timeout(Math.max(1, timeoutMs));
+  // The same bound as the env parser: a delay Node cannot represent would
+  // fire after 1 ms (or throw), quietly disabling the timeout net.
+  const delay = Number.isFinite(timeoutMs) ? Math.min(Math.max(1, timeoutMs), MAX_RPC_TIMEOUT_MS) : DEFAULT_RPC_TIMEOUT_MS;
+  const signal = AbortSignal.timeout(delay);
   let response: Response;
   try {
     response = await fetchImpl(rpcUrl, {
@@ -33,7 +46,7 @@ export async function rpcChainId(
       signal,
     });
   } catch (error) {
-    if (signal.aborted) throw new Error(`RPC request timed out after ${timeoutMs} ms.`);
+    if (signal.aborted) throw new Error(`RPC request timed out after ${delay} ms.`);
     const message = errorMessage(error).split(rpcUrl).join("[rpc]");
     throw new Error(`RPC request failed: ${message}`);
   }
@@ -44,7 +57,7 @@ export async function rpcChainId(
   } catch (error) {
     // The body can hang after the headers arrived: the same timeout signal
     // aborts the read, and the caller gets a timeout, not a raw AbortError.
-    if (signal.aborted) throw new Error(`RPC request timed out after ${timeoutMs} ms.`);
+    if (signal.aborted) throw new Error(`RPC request timed out after ${delay} ms.`);
     const message = errorMessage(error).split(rpcUrl).join("[rpc]");
     throw new Error(`RPC response could not be read: ${message}`);
   }

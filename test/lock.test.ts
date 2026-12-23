@@ -12,7 +12,7 @@ import path from "node:path";
 import { describe, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { SpendTracker } from "../src/guards/spend.js";
+import { SpendTracker, lockTimeoutMs } from "../src/guards/spend.js";
 
 const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const TSX_CLI = path.join(PLUGIN_ROOT, "node_modules", "tsx", "dist", "cli.mjs");
@@ -263,5 +263,76 @@ describe("lock fail-closed (unit probes)", { concurrency: false }, () => {
     }
     assert.equal(existsSync(lock), true, "a failed open never removes the existing lock");
     assert.equal(readFileSync(lock, "utf8"), foreign, "the live holder's lock is intact");
+  });
+});
+
+// The recovery advice is part of the contract: a message that says "remove the
+// lock file" to a live holder can break mutual exclusion and blow the cap.
+describe("lock timeout messages and SIC_LOCK_TIMEOUT_MS", { concurrency: false }, () => {
+  test("SIC_LOCK_TIMEOUT_MS overrides the default; unset or invalid keeps 35 s", () => {
+    assert.equal(lockTimeoutMs({}), 35_000);
+    assert.equal(lockTimeoutMs({ SIC_LOCK_TIMEOUT_MS: "250" }), 250);
+    for (const raw of ["0", "-5", "abc", " "]) assert.equal(lockTimeoutMs({ SIC_LOCK_TIMEOUT_MS: raw }), 35_000, raw);
+  });
+
+  test("a live holder's timeout message never advises removing the lock", async (t) => {
+    const dir = tempDir(t);
+    const env = { SIC_SPEND_LEDGER: path.join(dir, "spend.jsonl"), SIC_LOCK_TIMEOUT_MS: "50" };
+    const lock = `${env.SIC_SPEND_LEDGER}.lock`;
+    // A live but idle holder: removal would let a second process into the section.
+    writeFileSync(lock, `${JSON.stringify({ pid: process.pid, token: "live", ts: Date.now() })}\n`);
+    t.after(() => {
+      if (existsSync(lock)) unlinkSync(lock);
+    });
+    await assert.rejects(() => new SpendTracker(env).reserve(USDC), (error: Error) => {
+      assert.match(error.message, /timed out after 50 ms/, "the configured timeout is reported");
+      assert.match(error.message, new RegExp(`held by pid ${process.pid}`));
+      assert.match(error.message, /taken over automatically/, "the safe recovery is takeover after the kill");
+      assert.doesNotMatch(error.message, /remove the lock file/, "never advise removing a live holder's lock");
+      return true;
+    });
+  });
+
+  test("a recorded holder that is dead is not reported as 'held by pid'", async (t) => {
+    const dir = tempDir(t);
+    const env = { SIC_SPEND_LEDGER: path.join(dir, "spend.jsonl"), SIC_LOCK_TIMEOUT_MS: "50" };
+    const lock = `${env.SIC_SPEND_LEDGER}.lock`;
+    const dead = spawnSync(process.execPath, ["-e", ""]).pid;
+    writeFileSync(lock, `${JSON.stringify({ pid: dead, token: "crashed", ts: Date.now() })}\n`);
+    t.after(() => {
+      if (existsSync(lock)) unlinkSync(lock);
+    });
+    // The takeover rename fails: the lock on disk may belong to someone else now.
+    const realRename = fs.renameSync;
+    fs.renameSync = ((from: unknown, to: unknown) => {
+      if (String(to).endsWith(".stale")) throw Object.assign(new Error("EPERM: operation not permitted"), { code: "EPERM" });
+      return (realRename as (...args: unknown[]) => unknown)(from, to);
+    }) as typeof fs.renameSync;
+    syncBuiltinESMExports();
+    try {
+      await assert.rejects(() => new SpendTracker(env).reserve(USDC), (error: Error) => {
+        assert.match(error.message, new RegExp(`pid ${dead} is gone`));
+        assert.doesNotMatch(error.message, /held by pid/, "a known-dead pid is never presented as the holder");
+        return true;
+      });
+    } finally {
+      fs.renameSync = realRename;
+      syncBuiltinESMExports();
+    }
+  });
+
+  test("an unreadable lock's timeout message asks for proof before removing it", async (t) => {
+    const dir = tempDir(t);
+    const env = { SIC_SPEND_LEDGER: path.join(dir, "spend.jsonl"), SIC_LOCK_TIMEOUT_MS: "50" };
+    const lock = `${env.SIC_SPEND_LEDGER}.lock`;
+    writeFileSync(lock, "half-written owner\n");
+    t.after(() => {
+      if (existsSync(lock)) unlinkSync(lock);
+    });
+    await assert.rejects(() => new SpendTracker(env).reserve(USDC), (error: Error) => {
+      assert.match(error.message, /owner cannot be read/);
+      assert.match(error.message, /only after proving no process holds it, remove the lock file/);
+      return true;
+    });
   });
 });

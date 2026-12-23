@@ -10,15 +10,24 @@ import { createStdioMcpCaller, type McpCallerDeps, type McpToolCaller, type McpT
 export const SIC_MCP_SERVICE = "sic_mcp";
 
 /**
+ * Settings a character may never inject into the plugin's env. The signing key
+ * belongs to the MCP server's own environment (docs/security.md), so a
+ * `SIC_PRIVATE_KEY` in character settings is ignored instead of forwarded.
+ */
+const CHARACTER_SETTINGS_DENY = new Set(["SIC_PRIVATE_KEY"]);
+
+/**
  * SIC_* settings from the ElizaOS character (`settings` and `settings.extra`),
  * read through `runtime.getSetting` so the runtime keeps ownership of
- * precedence, decryption and defaults.
+ * precedence, decryption and defaults. `SIC_PRIVATE_KEY` is never read here.
  */
 export function sicSettingsFromRuntime(runtime: IAgentRuntime): Record<string, string> {
   const settings = (runtime.character?.settings ?? {}) as Record<string, unknown>;
   const extra =
     typeof settings.extra === "object" && settings.extra !== null ? (settings.extra as Record<string, unknown>) : {};
-  const keys = [...new Set([...Object.keys(settings), ...Object.keys(extra)])].filter((key) => key.startsWith("SIC_"));
+  const keys = [...new Set([...Object.keys(settings), ...Object.keys(extra)])].filter(
+    (key) => key.startsWith("SIC_") && !CHARACTER_SETTINGS_DENY.has(key),
+  );
   const env: Record<string, string> = {};
   for (const key of keys) {
     const value = runtime.getSetting(key);
@@ -27,7 +36,11 @@ export function sicSettingsFromRuntime(runtime: IAgentRuntime): Record<string, s
   return env;
 }
 
-/** Env for the MCP child and the guards: process env, then character SIC_* settings, then explicit options. */
+/**
+ * Env for the MCP child and the guards: process env, then character SIC_*
+ * settings, then explicit options. On an overlapping key each later source
+ * wins: options > character settings > process.env.
+ */
 export function sicMcpEnv(runtime: IAgentRuntime, options: SicMcpOptions = {}): NodeJS.ProcessEnv {
   return { ...process.env, ...sicSettingsFromRuntime(runtime), ...options.env };
 }
