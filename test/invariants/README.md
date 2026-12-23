@@ -28,8 +28,9 @@ npx tsx --test "test/invariants/*.test.ts"
 | I12 | Zywy holder blokuje rezerwacje do zwolnienia locka | unit | lock z zywym pidem -> `reserve` czeka; po usunieciu locka konczy i nie zostawia pliku. `spend.invariants.test.ts` | green |
 | I13 | Zywy holder starszy niz prog starosci nie traci locka | unit | zywy pid + `ts` 120 s wstecz -> `reserve` czeka, plik locka zostaje; po usunieciu konczy. `spend.invariants.test.ts` | green (red na base_sha) |
 | I14 | Restore po pomylonym rename nie nadpisuje swiezego locka | unit | zajeta sciezka -> `restoreMovedLock` false, swiezy token zostaje. `spend.invariants.test.ts` | green |
-| I15 | Release zwalnia tylko wlasny lock (token) | unit | obcy token -> lock zostaje; wlasny -> znika. `spend.invariants.test.ts` | green |
-| I16 | Legacy lock (sama linia pid) czytany jako pid + mtime | unit | `owner.pid`, token `legacy-<pid>`, `ts` = mtime pliku. `spend.invariants.test.ts` | green |
+| I15 | Release zwalnia tylko wlasny lock (token) | unit | obcy token -> lock zostaje; wlasny -> znika; lock bez czytelnego ownera -> przywrocony, nie usuniety. `spend.invariants.test.ts` | green |
+| I16 | Legacy lock (sama linia pid) czytany jako pid + mtime | unit | `owner.pid`, token `legacy-<pid>`, `ts` = mtime pliku; acquire: martwy pid -> natychmiast, zywy -> czeka. `spend.invariants.test.ts` | green |
+| I17 | Release cudzego locka nigdy go nie przenosi (brak utraty locka) | unit | obcy token + rename w oknie -> obcy lock zostaje na sciezce, brak tombstone. `spend.invariants.test.ts` | green |
 
 ## Negatywne kontrole
 
@@ -67,6 +68,27 @@ Sciezka operatora (reczna, audytowana):
    niezgodna rezerwacje i caly ledger stanie sie nieczytelny.
 5. Nigdy nie usuwaj realnych wydatkow; korekta po potwierdzonej wysylce wymaga dowodu z lancucha.
 6. Plugin nie ma jeszcze komendy reconcile - to celowo krok czlowieka; narzedzie to follow-up.
+
+## Accepted risks (review 0026)
+
+Niskie uwagi, ktorych nie naprawiamy teraz - z powodem, nie po cichu:
+
+- **Recykling PID** (`processAlive`): zywy, ale pod innym procesem pid jest nadal "zywy", wiec czekamy
+  do timeoutu (35 s) i fail-closed z komunikatem ("stop it or remove the lock file"). To swiadomy
+  trade-off: wiek nigdy nie przejmuje locka zywemu holderowi (I13).
+- **Zombie / inna przestrzen pid** (POSIX): zombie odpowiada na `kill(pid,0)` -> falszywy "zywy"
+  (35 s czekania); proces z innego namespace -> falszywy "martwy" -> przejecie. Wystepuje tylko przy
+  wspolnym ledgerze miedzy namespace'ami; Node nie ma przenosnego API na pelniejszy test zywotnosci.
+- **Okno pustego locka**: A tworzy pusty lock (`open wx`) i wisi > 30 s przed zapisem ownera, B
+  przejmuje przez fallback mtime, A wznawia - dwie sekcje. Mikroskopijne okno; fallback jest potrzebny,
+  zeby crash przed zapisem ownera nie zaklinowal ledgera na zawsze.
+- **Hard-link**: `restoreMovedLock` zaklada wsparcie `link()` (NTFS/POSIX). Na FS bez linkow restore
+  zwraca false - kierunek bezpieczny (nigdy nie nadpisze), ale przeniesiony lock zostaje porzucony.
+  Nie testowane na takim FS.
+- **Resztkowe okno w release**: `releaseFileLock` sprawdza ownera przed rename (I17), ale lock
+  podmieniony dokladnie miedzy odczytem a rename nadal moze trafic do tombstone, a restore moze
+  przegrac z nowym lockiem. Okno to mikrosekundy i wymaga przejecia dokladnie wtedy; pelne domkniecie
+  wymagaloby inode/fd (follow-up).
 
 ## Zasady
 - Nowy inwariant przy kazdym znalezisku adversarialnym lub surviving mutancie.

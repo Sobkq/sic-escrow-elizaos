@@ -7,7 +7,8 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { describe, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import { existsSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import fs, { existsSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { guardedCall } from "../../src/guards.js";
 import { readLockOwner, releaseFileLock, restoreMovedLock, SpendTracker } from "../../src/guards/spend.js";
 import type { McpToolResult } from "../../src/mcp.js";
@@ -133,7 +134,7 @@ describe("I1-I7, I10: spend cap and ledger invariants", { concurrency: false }, 
 
 // The lock file is the only thing serializing two plugin processes on one
 // ledger: these probes pin its lifecycle (owner, staleness, removal).
-describe("I11-I12: the cross-process ledger lock", { concurrency: false }, () => {
+describe("I11-I17: the cross-process ledger lock", { concurrency: false }, () => {
   test("I11: a crashed holder's lock is taken over at once and removed", async (t) => {
     const dir = tempDir(t);
     const env = { SIC_SPEND_LEDGER: path.join(dir, "spend.jsonl") };
@@ -216,6 +217,18 @@ describe("I11-I12: the cross-process ledger lock", { concurrency: false }, () =>
     assert.equal(existsSync(lock), false, "our own lock is released");
   });
 
+  test("I15b: release restores a lock it cannot prove is its own", (t) => {
+    // An unreadable lock (a half-written owner, another pid space) is moved and
+    // verified; a mismatch puts it back instead of deleting it.
+    const dir = tempDir(t);
+    const lock = path.join(dir, "spend.jsonl.lock");
+    writeFileSync(lock, "half-written owner\n");
+    releaseFileLock(lock, "own");
+    assert.equal(existsSync(lock), true, "an unprovable lock is restored, never deleted");
+    assert.equal(readFileSync(lock, "utf8"), "half-written owner\n", "the content is intact");
+    assert.deepEqual(readdirSync(dir), ["spend.jsonl.lock"], "no tombstone is left behind");
+  });
+
   test("I16: a legacy lock (bare pid line) is read as pid + file mtime", (t) => {
     const dir = tempDir(t);
     const lock = path.join(dir, "spend.jsonl.lock");
@@ -224,6 +237,55 @@ describe("I11-I12: the cross-process ledger lock", { concurrency: false }, () =>
     assert.equal(owner?.pid, process.pid);
     assert.equal(owner?.token, `legacy-${process.pid}`);
     assert.ok(owner && Math.abs(owner.ts - statSync(lock).mtimeMs) < 2, "the legacy lock has no ts: the mtime stands in");
+  });
+
+  test("I16b: acquire honours a legacy lock (dead pid at once, live pid waits)", async (t) => {
+    const dir = tempDir(t);
+    const env = { SIC_SPEND_LEDGER: path.join(dir, "spend.jsonl") };
+    const lock = `${env.SIC_SPEND_LEDGER}.lock`;
+    const dead = spawnSync(process.execPath, ["-e", ""]).pid;
+    writeFileSync(lock, `${dead}\n`);
+    const started = Date.now();
+    await new SpendTracker(env).reserve(USDC);
+    assert.ok(Date.now() - started < 5_000, "the dead legacy holder is taken over at once");
+    assert.equal(existsSync(lock), false, "the taken-over legacy lock is removed");
+    writeFileSync(lock, `${process.pid}\n`);
+    let outcome: "pending" | "reserved" | "refused" = "pending";
+    const pending = new SpendTracker(env).reserve(USDC).then(
+      () => {
+        outcome = "reserved";
+      },
+      () => {
+        outcome = "refused";
+      },
+    );
+    await delay(250);
+    assert.equal(outcome, "pending", `a live legacy holder blocks (got ${outcome})`);
+    unlinkSync(lock);
+    await pending;
+    assert.equal(outcome, "reserved");
+  });
+
+  test("I17: release of a foreign lock never moves it (no stranded lock)", (t) => {
+    const dir = tempDir(t);
+    const lock = path.join(dir, "spend.jsonl.lock");
+    writeFileSync(lock, `${JSON.stringify({ pid: process.pid, token: "foreign", ts: Date.now() })}\n`);
+    // The review-0026 race: a fresh lock takes the path right after a rename.
+    // Patching rename makes that window deterministic instead of a flake.
+    const realRename = fs.renameSync;
+    fs.renameSync = ((from: string, to: string) => {
+      realRename(from, to);
+      writeFileSync(from, `${JSON.stringify({ pid: process.pid, token: "fresh", ts: Date.now() })}\n`);
+    }) as typeof fs.renameSync;
+    syncBuiltinESMExports();
+    try {
+      releaseFileLock(lock, "own");
+    } finally {
+      fs.renameSync = realRename;
+      syncBuiltinESMExports();
+    }
+    assert.equal(readLockOwner(lock)?.token, "foreign", "a foreign lock is never renamed away");
+    assert.deepEqual(readdirSync(dir), ["spend.jsonl.lock"], "nothing is stranded in a tombstone");
   });
 });
 

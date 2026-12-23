@@ -368,6 +368,11 @@ export function restoreMovedLock(tombstone: string, lockPath: string): boolean {
  * Internal, exported for the lock tests (not part of the plugin API).
  */
 export function releaseFileLock(lockPath: string, token: string): void {
+  const owner = readLockOwner(lockPath);
+  // Never move a lock that is visibly not ours: renaming first and restoring on
+  // mismatch can strand a foreign lock when a fresh one appears in the window
+  // (review 0026). An unreadable lock still goes through rename + verify below.
+  if (owner !== undefined && owner.token !== token) return;
   const tombstone = `${lockPath}.${process.pid}.${randomUUID()}.release`;
   try {
     renameSync(lockPath, tombstone);

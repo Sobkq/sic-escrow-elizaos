@@ -102,6 +102,11 @@ const CLAIMS: Record<string, Claim> = {
   }),
   "node-floor-24": check(() => assert.equal(PACKAGE_JSON.engines?.node, ">=24")),
   "mcp-pinned-010": check(() => assert.equal(PACKAGE_JSON.dependencies?.["sic-escrow-mcp"], "0.1.0")),
+  "npx-sic-escrow-mcp": check(() => {
+    // The bounty rules ask for the literal command, not just a link to the npm page.
+    assert.ok(DOCS.get("README.md")?.includes("npx -y sic-escrow-mcp"), "README.md must show `npx -y sic-escrow-mcp`");
+    assert.ok("sic-escrow-mcp" in (PACKAGE_JSON.dependencies ?? {}), "the npx package is the pinned dependency");
+  }),
 
   // action counts
   "actions-15": check(() => {

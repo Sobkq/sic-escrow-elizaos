@@ -18,6 +18,13 @@ Node.js 24+ and npm, from this directory (not published yet):
 npm ci
 ```
 
+Or run the published MCP server directly, without this checkout:
+
+```bash
+npx -y sic-escrow-mcp
+```
+<!-- claim: npx-sic-escrow-mcp -->
+
 `sic-escrow-mcp` is a pinned dependency, so the plugin runs the copy in `node_modules` - no network fetch at call time. The server needs an RPC endpoint and escrow/USDC addresses; the same names can also come from ElizaOS character settings:
 
 ```bash
