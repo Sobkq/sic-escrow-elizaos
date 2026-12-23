@@ -35,6 +35,9 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
+      # I1-I19: the spend-cap, ledger, mainnet-gate and redaction invariants (test/invariants/).
+      # A separate glob: `npm test` only covers test/*.test.ts and test/scripts/*.test.ts.
+      - run: npm run test:invariants
       - run: npm run build
       # Asserts the tarball really contains dist/ (manifest `files`), README, LICENSE and SECURITY.md.
       # --ignore-scripts: the prepack hook (`npm run build`) already ran in the previous step, and

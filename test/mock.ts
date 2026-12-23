@@ -44,9 +44,19 @@ export function mockCaller(result: McpToolResult | ((name: string, args?: Record
   };
 }
 
-export function mockRuntime(caller: McpToolCaller | null): IAgentRuntime {
+/**
+ * Runtime double. `sic_mcp` always holds a real SicMcpService: getCaller
+ * refuses anything else (a service-name collision must never bypass the
+ * guards), so a plain mock caller is wrapped in the service with local-chain
+ * guards. A SicMcpService (or null) is registered as-is.
+ */
+export function mockRuntime(caller: McpToolCaller | SicMcpService | null): IAgentRuntime {
+  const service =
+    caller === null || caller instanceof SicMcpService
+      ? caller
+      : new SicMcpService(undefined, caller, { env: {}, chainId: async () => 31337 });
   return {
-    getService: (serviceType: string) => (serviceType === SIC_MCP_SERVICE ? caller : null),
+    getService: (serviceType: string) => (serviceType === SIC_MCP_SERVICE ? service : null),
   } as unknown as IAgentRuntime;
 }
 

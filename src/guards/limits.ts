@@ -149,15 +149,17 @@ function isDryRunResult(text: string): boolean {
 }
 
 /**
- * What a reservation becomes after the call returned. A dry run is the only
- * proven no-send, so it is the only outcome that gives the amount back. An
- * isError is ambiguous: the server also reports it after sending (receipt
- * timeout, missing event), so the amount stays counted as unknown and a retry
- * can never spend it twice.
+ * What a reservation becomes after the call returned. A clean result with an
+ * explicit dry run is the only proven no-send, so it is the only outcome that
+ * gives the amount back. An isError is ambiguous even when its body carries a
+ * dryRun field: the server also reports it after sending (receipt timeout,
+ * missing event), and a failed call's text is not proof of no-send. So isError
+ * wins over dryRun, and the amount stays counted as unknown - a retry can
+ * never spend it twice.
  */
 function reservationOutcome(result: McpToolResult): "release" | "unknown" | "settle" {
-  if (isDryRunResult(result.text)) return "release";
   if (result.isError) return "unknown";
+  if (isDryRunResult(result.text)) return "release";
   return "settle";
 }
 

@@ -3,8 +3,9 @@
 // Every call goes through the client-side guards (allowlist, spend caps,
 // mainnet gate, redaction) before it reaches the MCP caller.
 import { Service, type IAgentRuntime } from "@elizaos/core";
-import { guardedCall, SpendTracker, type GuardOptions } from "./guards.js";
-import { createStdioMcpCaller, type McpToolCaller, type McpToolResult, type SicMcpOptions } from "./mcp.js";
+import { guardedCall, redactEnvValues, SpendTracker, type GuardOptions } from "./guards.js";
+import { errorMessage } from "./guards/redact.js";
+import { createStdioMcpCaller, type McpCallerDeps, type McpToolCaller, type McpToolResult, type SicMcpOptions } from "./mcp.js";
 
 export const SIC_MCP_SERVICE = "sic_mcp";
 
@@ -46,10 +47,16 @@ export class SicMcpService extends Service {
     this.guards = { ...guards, env, spend: guards.spend ?? new SpendTracker(env) };
   }
 
-  static async start(runtime: IAgentRuntime, options: SicMcpOptions = {}): Promise<Service> {
+  static async start(runtime: IAgentRuntime, options: SicMcpOptions = {}, deps: McpCallerDeps = {}): Promise<Service> {
     const env = sicMcpEnv(runtime, options);
-    const caller = await createStdioMcpCaller({ ...options, env });
-    return new SicMcpService(runtime, caller, { env });
+    try {
+      const caller = await createStdioMcpCaller({ ...options, env }, deps);
+      return new SicMcpService(runtime, caller, { env });
+    } catch (error) {
+      // Startup can quote the MCP command, env or server output: redact before
+      // the error reaches the agent or a log.
+      throw new Error(redactEnvValues(errorMessage(error), env));
+    }
   }
 
   async stop(): Promise<void> {

@@ -7,6 +7,7 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
+  realpathSync,
   renameSync,
   statSync,
   truncateSync,
@@ -21,7 +22,7 @@ import { errorMessage } from "./redact.js";
 const LEDGER_AMOUNT = /^(?:0|[1-9]\d*)$/;
 const LEDGER_KINDS = new Set(["reserve", "settle", "unknown", "release"]);
 
-type LedgerState = { settled: bigint; held: Map<string, bigint> };
+type LedgerState = { settled: bigint; held: Map<string, bigint>; outcomes: Map<string, string> };
 
 /**
  * A dead holder (pid gone) is detected at once. An unreadable lock is never
@@ -86,6 +87,8 @@ export type SpendReservation = {
 export class SpendTracker {
   private settled = 0n;
   private readonly held = new Map<string, bigint>();
+  /** Durable outcomes per reservation id: a retry after a lost ack is a no-op. */
+  private readonly outcomes = new Map<string, string>();
   private readonly env: NodeJS.ProcessEnv;
   private isDegraded = false;
   private degradedReason = "";
@@ -121,11 +124,13 @@ export class SpendTracker {
     this.settled = state.settled;
     this.held.clear();
     for (const [id, amount] of state.held) this.held.set(id, amount);
+    this.outcomes.clear();
+    for (const [id, kind] of state.outcomes) this.outcomes.set(id, kind);
   }
 
   private readLedger(): LedgerState {
     const file = this.ledgerPath;
-    if (!file || !existsSync(file)) return { settled: 0n, held: new Map() };
+    if (!file || !existsSync(file)) return { settled: 0n, held: new Map(), outcomes: new Map() };
     let text: string;
     try {
       text = readFileSync(file, "utf8");
@@ -134,6 +139,7 @@ export class SpendTracker {
     }
     const settled = { value: 0n };
     const held = new Map<string, bigint>();
+    const outcomes = new Map<string, string>();
     for (const [index, line] of text.split(/\r?\n/).entries()) {
       if (line.trim() === "") continue;
       let entry: { kind?: unknown; amount?: unknown; id?: unknown };
@@ -173,9 +179,10 @@ export class SpendTracker {
         throw new Error(`Refusing to spend: SIC_SPEND_LEDGER ${file} line ${index + 1} (${kind}) does not match a reservation. Total spend is unknown.`);
       }
       held.delete(id);
+      outcomes.set(id, kind);
       if (kind !== "release") settled.value += units;
     }
-    return { settled: settled.value, held };
+    return { settled: settled.value, held, outcomes };
   }
 
   /** Re-reads the ledger under the lock; a ledger that turned unreadable disables writes. */
@@ -183,8 +190,8 @@ export class SpendTracker {
     try {
       this.load(this.readLedger());
       // A successful re-read proves the ledger is intact again, so the flag is
-      // cleared and a retried settle/release can proceed. reserve does not get
-      // this second chance: it refuses while degraded, without re-reading.
+      // cleared and the next reserve/settle/release can proceed: a repaired
+      // ledger re-enables spending without a restart.
       this.isDegraded = false;
       this.degradedReason = "";
     } catch (error) {
@@ -213,7 +220,7 @@ export class SpendTracker {
     const file = this.ledgerPath;
     if (!file) return fn();
     mkdirSync(path.dirname(file), { recursive: true });
-    const release = await acquireFileLock(`${file}.lock`);
+    const release = await acquireFileLock(ledgerLockPath(file));
     try {
       return await fn();
     } finally {
@@ -267,11 +274,11 @@ export class SpendTracker {
    */
   async reserve(amount: bigint, env: NodeJS.ProcessEnv = this.env): Promise<SpendReservation> {
     if (amount <= 0n) throw new Error("Refusing to reserve a non-positive spend.");
-    return this.exclusive(async () => {
-      if (this.isDegraded) {
-        throw new Error(`Refusing to spend: the SIC_SPEND_LEDGER is unreadable (${this.degradedReason}); writes disabled until it is fixed.`);
-      }
-      return this.withLedgerLock(() => {
+    return this.exclusive(() =>
+      this.withLedgerLock(() => {
+        // Like settle/release, reserve re-reads under the lock: a repaired
+        // ledger clears the degraded flag in the same process (refresh throws
+        // while the ledger is still unreadable).
         if (this.ledgerPath) this.refresh();
         const cap = totalSpendCapBaseUnits(env);
         const current = this.total;
@@ -285,8 +292,8 @@ export class SpendTracker {
         this.append({ kind: "reserve", id, amount });
         this.held.set(id, amount);
         return this.reservation(id, amount);
-      });
-    });
+      }),
+    );
   }
 
   private reservation(id: string, amount: bigint): SpendReservation {
@@ -296,7 +303,15 @@ export class SpendTracker {
         if (finalized) throw new Error(`Spend reservation ${id} is already finalized.`);
         await this.withLedgerLock(() => {
           if (this.ledgerPath) this.refresh();
-          if (this.held.get(id) !== amount) throw new Error(`Spend reservation ${id} is no longer in the ledger.`);
+          if (this.held.get(id) !== amount) {
+            // A retry after a durable outcome: the append can reach the disk and
+            // still be reported as failed (fsync error, lost ack). The ledger is
+            // the truth - the same outcome is a no-op, not an error.
+            const durable = this.outcomes.get(id);
+            if (durable === kind) return;
+            if (durable !== undefined) throw new Error(`Spend reservation ${id} is already ${durable}.`);
+            throw new Error(`Spend reservation ${id} is no longer in the ledger.`);
+          }
           this.append({ kind, id, amount });
           this.held.delete(id);
           if (kind !== "release") this.settled += amount;
@@ -304,8 +319,8 @@ export class SpendTracker {
         // Only a durable outcome finalizes: a settle/release that failed before
         // its line became durable can be retried once the ledger is repaired,
         // instead of stranding the reservation (and silently dropping it on the
-        // next restart). A retry after a half-visible line fails on the re-read
-        // above - it never double-counts.
+        // next restart). A retry after a half-visible line is a no-op above when
+        // the outcome is already recorded - it never double-counts.
         finalized = true;
       });
     return { id, amount, settle: () => finish("settle"), release: () => finish("release"), unknown: () => finish("unknown") };
@@ -432,6 +447,33 @@ export function releaseFileLock(lockPath: string, token: string): void {
     unlinkSync(tombstone);
   } catch {
     // already gone
+  }
+}
+
+/**
+ * The lock file guarding a ledger. Windows file names are case-insensitive, so
+ * two spellings of the same ledger path must map to one lock (otherwise two
+ * processes lock different names for the same file): the directory is
+ * canonicalized to its on-disk spelling and a new file's name is folded.
+ * Elsewhere the path is kept as written, because POSIX names are case-sensitive.
+ * Internal, exported for the lock tests (not part of the plugin API).
+ */
+export function ledgerLockPath(ledgerPath: string): string {
+  const resolved = path.resolve(ledgerPath);
+  if (process.platform !== "win32") return `${resolved}.lock`;
+  try {
+    // The ledger exists: its real spelling already names one file.
+    return `${realpathSync.native(resolved)}.lock`;
+  } catch {
+    // A new ledger: canonicalize the directory, fold the file name.
+    const dir = path.dirname(resolved);
+    let canonical: string;
+    try {
+      canonical = realpathSync.native(dir);
+    } catch {
+      canonical = dir.toLowerCase();
+    }
+    return path.join(canonical, `${path.basename(resolved).toLowerCase()}.lock`);
   }
 }
 

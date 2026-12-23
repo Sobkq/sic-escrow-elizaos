@@ -67,10 +67,11 @@ npm test          # unit tests (mock MCP): actions, validation, lifecycle, guard
 npm run typecheck # tsc --noEmit
 npm run build     # tsc -p tsconfig.build.json -> dist/ (plugin.js + .d.ts declarations)
 npm run smoke:mcp # starts the real pinned MCP server, asserts tool names, writes logs/mcp-smoke.log
-npm run svg -- logs/demo-transcript.log docs/demo.svg "npm run demo" # transcript -> terminal-style SVG
+npm run svg -- logs/demo-transcript.log docs/demo.svg "npm run demo - SIC two-agent Anvil demo" # transcript -> terminal-style SVG
 ```
 
-`npm run build` emits `dist/` (entry `dist/plugin.js`, types `dist/plugin.d.ts`); `npm run clean` removes it. `npm pack --dry-run` lists the tarball: `dist/`, `README.md`, `LICENSE`, `SECURITY.md` and `package.json`. CI matrix and package-content checks: [docs/demos.md](docs/demos.md#ci).
+`npm run build` emits `dist/` (entry `dist/plugin.js`, types `dist/plugin.d.ts`); `npm run clean` removes it. `npm pack --dry-run` lists the tarball: `dist/`, `docs/`, `README.md`, `LICENSE`, `SECURITY.md`. npm always includes `package.json`, and the `prepack` hook rebuilds `dist/` before every pack or publish. CI matrix and package-content checks: [docs/demos.md](docs/demos.md#ci).
+<!-- claim: readme-tarball-files --><!-- claim: prepack-builds -->
 
 ## License
 

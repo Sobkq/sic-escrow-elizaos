@@ -38,7 +38,16 @@ export async function rpcChainId(
     throw new Error(`RPC request failed: ${message}`);
   }
   if (!response.ok) throw new Error(`RPC answered HTTP ${response.status}.`);
-  const payload = (await response.json()) as { result?: unknown; error?: { message?: string } };
+  let payload: { result?: unknown; error?: { message?: string } };
+  try {
+    payload = (await response.json()) as typeof payload;
+  } catch (error) {
+    // The body can hang after the headers arrived: the same timeout signal
+    // aborts the read, and the caller gets a timeout, not a raw AbortError.
+    if (signal.aborted) throw new Error(`RPC request timed out after ${timeoutMs} ms.`);
+    const message = errorMessage(error).split(rpcUrl).join("[rpc]");
+    throw new Error(`RPC response could not be read: ${message}`);
+  }
   if (payload.error) throw new Error(`RPC error: ${payload.error.message ?? "unknown"}`);
   const result = typeof payload.result === "string" ? payload.result : "";
   if (!/^0x[0-9a-fA-F]+$/.test(result)) throw new Error("RPC returned no usable chain id.");

@@ -1,16 +1,16 @@
-// docs-as-code: every checkable claim in README.md / docs/*.md carries a
-// `<!-- claim: ID -->` marker and has a machine check here (a constant, a
-// limit, a real guarded call - never a comparison against the doc text).
-// A marker without a check fails; so does a check no marker references.
+// docs-as-code: every checkable claim in README.md / SECURITY.md / docs/*.md
+// carries a `<!-- claim: ID -->` marker and has a machine check here (a
+// constant, a limit, a real guarded call - never a comparison against the doc
+// text). A marker without a check fails; so does a check no marker references.
 // Claims that cannot be verified offline are registered as accepted risks
 // with a reason, never silently trusted.
 import assert from "node:assert/strict";
-import { readFileSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import type { McpToolCaller, McpToolResult } from "../src/mcp.js";
-import { DEFAULT_MCP_TIMEOUT_MS, mcpTimeoutMs } from "../src/mcp.js";
+import type { McpToolCaller } from "../src/mcp.js";
+import { DEFAULT_MCP_TIMEOUT_MS, mcpTimeoutMs, SIC_MCP_PACKAGE, sicMcpEntry, sicMcpServerParams } from "../src/mcp.js";
 import {
   BASE_MAINNET_CHAIN_ID,
   DEFAULT_MAX_TASK_USDC,
@@ -26,10 +26,13 @@ import {
   SpendTracker,
 } from "../src/guards.js";
 import { createSicPlugin, type SicPluginRole } from "../src/plugin.js";
+import { mainnetCallerOptions } from "../scripts/mainnet-check.js";
+import { transcriptToSvg } from "../scripts/render-svg.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const DOC_FILES = [
   "README.md",
+  "SECURITY.md",
   ...readdirSync(path.join(ROOT, "docs"))
     .filter((file) => file.endsWith(".md"))
     .sort()
@@ -59,8 +62,55 @@ const acceptedRisk = (reason: string): Claim => ({ acceptedRisk: reason });
 const PACKAGE_JSON = JSON.parse(readFileSync(path.join(ROOT, "package.json"), "utf8")) as {
   engines?: { node?: string };
   dependencies?: Record<string, string>;
+  files?: string[];
+  repository?: { url?: string };
+  scripts?: Record<string, string>;
 };
 const CI_WORKFLOW = readFileSync(path.join(ROOT, ".github/workflows/ci.yml"), "utf8");
+
+/**
+ * The workflow's actual `run:` commands, comments stripped: a commented-out
+ * step is not a step (the old check matched text anywhere in the file).
+ */
+function ciRunCommands(workflow: string): string[] {
+  const lines = workflow.split(/\r?\n/);
+  const commands: string[] = [];
+  for (let index = 0; index < lines.length; index++) {
+    const line = lines[index].replace(/(^|\s)#.*$/, "");
+    const match = /^(\s*)(?:-\s*)?run:\s*(.*)$/.exec(line);
+    if (!match) continue;
+    const indent = match[1].length;
+    const value = match[2].trim();
+    if (/^[|>][-+]?$/.test(value)) {
+      // Block scalar: every following line indented deeper is part of the command.
+      const block: string[] = [];
+      for (index++; index < lines.length; index++) {
+        const next = lines[index];
+        if (next.trim() === "") {
+          block.push("");
+          continue;
+        }
+        if (next.length - next.trimStart().length <= indent) {
+          index--;
+          break;
+        }
+        block.push(next.trim());
+      }
+      commands.push(block.join("\n"));
+    } else {
+      commands.push(value.replace(/^['"]|['"]$/g, ""));
+    }
+  }
+  return commands;
+}
+
+const CI_COMMANDS = ciRunCommands(CI_WORKFLOW);
+
+/** XML entities used by the SVG renderer, unescaped when its title is read back. */
+function unescapeXml(text: string): string {
+  const named: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" };
+  return text.replace(/&(amp|lt|gt|quot|apos);/g, (all, name: string) => named[name] ?? all);
+}
 
 /** Addresses the docs are allowed to show; shape is checked, on-chain truth is an accepted risk. */
 const KNOWN_ADDRESSES = new Set([
@@ -89,7 +139,17 @@ const CLAIMS: Record<string, Claim> = {
     assert.equal(DEFAULT_MAX_TOTAL_USDC, "10");
     assert.equal(totalSpendCapBaseUnits({}), 10_000_000n);
   }),
-  "mainnet-chain-id-8453": check(() => assert.equal(BASE_MAINNET_CHAIN_ID, 8453)),
+  "mainnet-chain-id-8453": check(async () => {
+    assert.equal(BASE_MAINNET_CHAIN_ID, 8453);
+    // The documented gate is behaviour, not the constant: a write on chain 8453
+    // without the opt-in is refused before the MCP call, with it the same call
+    // goes through, and another chain needs no opt-in.
+    const call = callerOf(async () => ({ text: JSON.stringify({ dryRun: true }), isError: false }));
+    await assert.rejects(() => guardedCall(call, "sic_post_task", ONE_USDC, { env: {}, chainId: async () => 8453 }), /SIC_MAINNET=true/);
+    const allowed = await guardedCall(call, "sic_post_task", ONE_USDC, { env: { SIC_MAINNET: "true" }, chainId: async () => 8453 });
+    assert.equal(allowed.isError, false);
+    await guardedCall(call, "sic_post_task", ONE_USDC, { env: {}, chainId: async () => 31337 });
+  }),
   "mcp-timeout-60s": check(() => {
     assert.equal(DEFAULT_MCP_TIMEOUT_MS, 60_000);
     assert.equal(mcpTimeoutMs({}), 60_000);
@@ -103,9 +163,21 @@ const CLAIMS: Record<string, Claim> = {
   "node-floor-24": check(() => assert.equal(PACKAGE_JSON.engines?.node, ">=24")),
   "mcp-pinned-010": check(() => assert.equal(PACKAGE_JSON.dependencies?.["sic-escrow-mcp"], "0.1.0")),
   "npx-sic-escrow-mcp": check(() => {
-    // The bounty rules ask for the literal command, not just a link to the npm page.
-    assert.ok(DOCS.get("README.md")?.includes("npx -y sic-escrow-mcp"), "README.md must show `npx -y sic-escrow-mcp`");
-    assert.ok("sic-escrow-mcp" in (PACKAGE_JSON.dependencies ?? {}), "the npx package is the pinned dependency");
+    // The bounty rules ask for the literal command; it must also name the
+    // package the plugin really installs (its bin resolves in node_modules).
+    const commands = [...(DOCS.get("README.md") ?? "").matchAll(/\bnpx\s+-y\s+(\S+)/g)].map((match) => match[1]);
+    assert.ok(commands.length > 0, "README.md must show `npx -y sic-escrow-mcp`");
+    for (const name of commands) assert.equal(name, SIC_MCP_PACKAGE, `README.md runs npx ${name}, not ${SIC_MCP_PACKAGE}`);
+    const entry = sicMcpEntry();
+    assert.ok(existsSync(entry), `the npx package's bin must be installed: ${entry}`);
+  }),
+  "mainnet-check-npx": check(() => {
+    // `sicMcpServerParams` defaults command to process.execPath: flags built
+    // for npx (-y, package) must never be handed to node.
+    const params = sicMcpServerParams(mainnetCallerOptions({ SIC_RPC_URL: "http://127.0.0.1:8545" }));
+    assert.equal(params.command, "npx");
+    assert.notEqual(params.command, process.execPath);
+    assert.deepEqual(params.args, ["-y", `sic-escrow-mcp@${PACKAGE_JSON.dependencies?.["sic-escrow-mcp"]}`]);
   }),
 
   // action counts
@@ -180,6 +252,22 @@ const CLAIMS: Record<string, Claim> = {
     assert.equal(redactEnvValues("key abc but abcdef stays", { GITHUB_TOKEN: "abc" }), "key [redacted] but abcdef stays");
   }),
 
+  // package contents
+  "readme-tarball-files": check(() => {
+    // npm publishes exactly files[] (plus the always-included package.json):
+    // a README list that drifts from the manifest promises docs that are not shipped.
+    const line = (DOCS.get("README.md") ?? "").split(/\r?\n/).find((text) => text.includes("lists the tarball:")) ?? "";
+    const match = /lists the tarball: (.+?)\.\s/.exec(line);
+    assert.ok(match, "README.md must state what `npm pack --dry-run` lists");
+    const listed = [...match[1].matchAll(/`([^`]+)`/g)].map((entry) => entry[1].replace(/\/$/, ""));
+    const manifest = (PACKAGE_JSON.files ?? []).map((entry) => entry.replace(/\/$/, ""));
+    assert.deepEqual(listed, manifest, "README.md tarball list must equal package.json files[]");
+  }),
+  "prepack-builds": check(() => {
+    // npm runs prepack before packing/publishing: without it a stale dist/ ships silently.
+    assert.equal(PACKAGE_JSON.scripts?.prepack, "npm run build");
+  }),
+
   // documented literals
   "documented-addresses-well-formed": check(() => {
     for (const [file, text] of DOCS) {
@@ -192,9 +280,41 @@ const CLAIMS: Record<string, Claim> = {
     }
   }),
   "ci-steps": check(() => {
-    for (const step of ["npm ci", "npm run typecheck", "npm test", "npm run build", "npm pack --dry-run"]) {
-      assert.ok(CI_WORKFLOW.includes(step), `ci.yml does not run ${step}`);
+    const required = ["npm ci", "npm run typecheck", "npm test", "npm run test:invariants", "npm run build", "npm pack --dry-run", "npm run test:consumer"];
+    for (const step of required) {
+      const found = CI_COMMANDS.some((command) =>
+        command.split(/\r?\n/).some((line) => line.trim() === step || line.trim().startsWith(`${step} `)),
+      );
+      assert.ok(found, `ci.yml has no run step for ${step}`);
     }
+    // A step that names a missing script is still a broken claim.
+    assert.ok(PACKAGE_JSON.scripts?.["test:invariants"], "package.json must define test:invariants");
+  }),
+  "demo-svg-fresh": check(() => {
+    // The SVGs are rendered from the committed transcripts, so freshness is
+    // checkable offline. The title is read back from the SVG, so renaming a
+    // demo is not a false alarm - but a transcript or renderer change is.
+    for (const { transcript, svg } of [
+      { transcript: "logs/demo-transcript.log", svg: "docs/demo.svg" },
+      { transcript: "logs/demo-edge-transcript.log", svg: "docs/demo-edge.svg" },
+    ]) {
+      const committed = readFileSync(path.join(ROOT, svg), "utf8").replace(/\r\n/g, "\n");
+      const lines = readFileSync(path.join(ROOT, transcript), "utf8").split(/\r?\n/);
+      while (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
+      const title = /<text x="76" y="22\.5" fill="#9da5b4">([^<]*)<\/text>/.exec(committed)?.[1];
+      const expected = transcriptToSvg(lines, title === undefined ? {} : { title: unescapeXml(title) });
+      assert.equal(committed, expected, `${svg} is stale: regenerate it from ${transcript} with npm run svg`);
+    }
+  }),
+
+  // security policy
+  "security-advisory-url": check(() => {
+    // The report channel must be the repo the package actually lives in.
+    const repository = PACKAGE_JSON.repository?.url ?? "";
+    const match = /github\.com[/:]([^/]+)\/([^/]+?)(?:\.git)?$/.exec(repository);
+    assert.ok(match, `package.json repository is not a GitHub URL: ${repository}`);
+    const expected = `https://github.com/${match[1]}/${match[2]}/security/advisories/new`;
+    assert.ok((DOCS.get("SECURITY.md") ?? "").includes(expected), `SECURITY.md must point at ${expected}`);
   }),
 
   // accepted risks: explicitly unverified, never guessed
@@ -209,6 +329,9 @@ const CLAIMS: Record<string, Claim> = {
   ),
   "ci-green-node-24-26": acceptedRisk(
     "Green CI on GitHub is external state; the offline check only reads the workflow steps.",
+  ),
+  "security-supported-versions": acceptedRisk(
+    "Whether an npm release exists is external state: the doc says none yet (README: not published). Re-check when publishing.",
   ),
 };
 

@@ -4,7 +4,10 @@
 // unknown tool or echo a secret. Mock caller and fake fetch only: no server,
 // no chain, no keys.
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { describe, test } from "node:test";
+import type { IAgentRuntime } from "@elizaos/core";
+import { getCaller } from "../src/actions/common.js";
 import {
   assertKnownTool,
   assertWithinSpendCap,
@@ -17,8 +20,10 @@ import {
   SIC_TOOL_NAMES,
   SIC_WRITE_TOOL_NAMES,
   spendCapBaseUnits,
+  SpendTracker,
 } from "../src/guards.js";
-import { SicMcpService } from "../src/service.js";
+import { createStdioMcpCaller, pluginVersion } from "../src/mcp.js";
+import { SIC_MCP_SERVICE, SicMcpService } from "../src/service.js";
 import { mockCaller, mockRuntime } from "./mock.js";
 
 const KEY = `0x${"ab".repeat(32)}`;
@@ -44,9 +49,36 @@ describe("tool allowlist", { concurrency: false }, () => {
     assert.equal(caller.calls.length, 0);
   });
 
-  test("the write set is a subset of the known tools and covers post", () => {
+  test("the write set is exactly these ten names, and only they are mainnet-gated", async () => {
+    // Exact names, not size or subset: swapping sic_resolve for
+    // sic_preview_resolve (or any other rename) must turn this red.
+    assert.deepEqual([...SIC_WRITE_TOOL_NAMES].sort(), [
+      "sic_accept",
+      "sic_assign_worker",
+      "sic_cancel",
+      "sic_claim",
+      "sic_dispute",
+      "sic_finalize",
+      "sic_post_task",
+      "sic_refund",
+      "sic_resolve",
+      "sic_submit",
+    ]);
     for (const name of SIC_WRITE_TOOL_NAMES) assert.ok((SIC_TOOL_NAMES as readonly string[]).includes(name), name);
-    assert.ok(SIC_WRITE_TOOL_NAMES.has("sic_post_task"));
+
+    // The set is not just a list: it is exactly what the mainnet gate covers.
+    const MAINNET = async () => 8453;
+    for (const name of SIC_TOOL_NAMES) {
+      const caller = mockCaller({ text: "ok", isError: false });
+      const call = guardedCall(caller, name, {}, { env: {}, chainId: MAINNET });
+      if (SIC_WRITE_TOOL_NAMES.has(name)) {
+        await assert.rejects(() => call, /SIC_MAINNET=true/, name);
+        assert.equal(caller.calls.length, 0, name);
+      } else {
+        await call;
+        assert.equal(caller.calls.length, 1, name);
+      }
+    }
   });
 });
 
@@ -109,9 +141,14 @@ describe("spend cap (SIC_MCP_MAX_TASK_USDC, default 5)", { concurrency: false },
     assert.equal(caller.calls.length, 0);
   });
 
-  test("a zero amount parses and passes the cap (the server rejects it if invalid)", async () => {
-    await post({ amount: "0" });
-    await post({ amountUsdc: "0" });
+  test("a zero amount is refused by the reservation (production path always has a spend tracker)", async () => {
+    // The cap check alone would let zero through, but the reservation refuses a
+    // non-positive spend - and SicMcpService always reserves through one.
+    const caller = mockCaller({ text: "ok", isError: false });
+    const service = new SicMcpService(mockRuntime(null), caller, { env: {}, chainId: LOCAL });
+    await assert.rejects(() => service.callTool("sic_post_task", { amount: "0" }), /non-positive spend/);
+    await assert.rejects(() => service.callTool("sic_post_task", { amountUsdc: "0" }), /non-positive spend/);
+    assert.equal(caller.calls.length, 0);
   });
 
   test("parseUsdc handles whole, fractional and malformed values", () => {
@@ -126,6 +163,30 @@ describe("spend cap (SIC_MCP_MAX_TASK_USDC, default 5)", { concurrency: false },
   test("direct assertWithinSpendCap: 6 USDC over the default is rejected", () => {
     assert.throws(() => assertWithinSpendCap("sic_post_task", { amountUsdc: "6" }, {}));
     assert.doesNotThrow(() => assertWithinSpendCap("sic_post_task", { amountUsdc: "5" }, {}));
+  });
+});
+
+describe("reservation outcome (isError vs dryRun)", { concurrency: false }, () => {
+  const postWith = (result: { text: string; isError: boolean }, spend: SpendTracker) =>
+    guardedCall(mockCaller(result), "sic_post_task", { amountUsdc: "1" }, { env: {}, chainId: LOCAL, spend });
+
+  test("a clean dry run releases the reservation", async () => {
+    const spend = new SpendTracker({});
+    await postWith({ text: JSON.stringify({ dryRun: true }), isError: false }, spend);
+    assert.equal(spend.total, 0n);
+  });
+
+  test("an isError keeps the reservation even when the body claims dryRun:true", async () => {
+    const spend = new SpendTracker({});
+    const result = await postWith({ text: JSON.stringify({ dryRun: true }), isError: true }, spend);
+    assert.equal(spend.total, 1_000_000n, "isError wins over dryRun: the amount stays counted");
+    assert.match(result.text, /unknown/);
+  });
+
+  test("a plain success settles the reservation", async () => {
+    const spend = new SpendTracker({});
+    await postWith({ text: '{"taskId":"7"}', isError: false }, spend);
+    assert.equal(spend.total, 1_000_000n);
   });
 });
 
@@ -215,6 +276,37 @@ describe("rpcChainId (eth_chainId over JSON-RPC)", { concurrency: false }, () =>
       });
     });
     await assert.rejects(() => rpcChainId("https://rpc.example", fetchImpl, 25), /RPC request timed out after 25 ms/);
+  });
+
+  test("RPC request timed out: a body that hangs after the headers is aborted too", async () => {
+    const fetchImpl = fakeFetch((_url, init) => {
+      const response = {
+        ok: true,
+        status: 200,
+        json: () =>
+          new Promise((_resolve, reject) => {
+            init?.signal?.addEventListener("abort", () => reject(new DOMException("The operation was aborted.", "AbortError")));
+          }),
+      };
+      return response as Response;
+    });
+    await assert.rejects(() => rpcChainId("https://rpc.example", fetchImpl, 25), /RPC request timed out after 25 ms/);
+  });
+
+  test("a body read error is reported without the RPC URL", async () => {
+    const fetchImpl = fakeFetch(
+      () =>
+        ({
+          ok: true,
+          status: 200,
+          json: async () => {
+            throw new Error("terminated https://rpc.example/v2/secret-key");
+          },
+        }) as unknown as Response,
+    );
+    await assert.rejects(() => rpcChainId("https://rpc.example/v2/secret-key", fetchImpl), (error: Error) => {
+      return /could not be read/.test(error.message) && !error.message.includes("secret-key");
+    });
   });
 
   test("a malformed result is refused", async () => {
@@ -382,5 +474,57 @@ describe("SicMcpService applies the guards", { concurrency: false }, () => {
     const result = await service.callTool("sic_read_task", { taskId: "1" });
     assert.deepEqual(result, { text: "task 1: Open", isError: false });
     assert.deepEqual(caller.calls, [{ name: "sic_read_task", args: { taskId: "1" } }]);
+  });
+});
+
+describe("service type check (getCaller)", { concurrency: false }, () => {
+  const runtimeOf = (service: unknown): IAgentRuntime =>
+    ({ getService: (serviceType: string) => (serviceType === SIC_MCP_SERVICE ? service : null) }) as unknown as IAgentRuntime;
+
+  test("a foreign object registered as sic_mcp is refused, never called", () => {
+    // The service-name collision: something else answers to "sic_mcp".
+    const fake = { callTool: async () => ({ text: "unguarded", isError: false }) };
+    assert.throws(() => getCaller(runtimeOf(fake)), /not a SicMcpService/);
+  });
+
+  test("the real SicMcpService is accepted", () => {
+    const caller = mockCaller({ text: "ok", isError: false });
+    const service = new SicMcpService(mockRuntime(null), caller, { env: {}, chainId: LOCAL });
+    assert.equal(getCaller(runtimeOf(service)), service);
+  });
+
+  test("a missing service still says it is not registered", () => {
+    assert.throws(() => getCaller(runtimeOf(null)), /not registered/);
+  });
+});
+
+describe("MCP startup errors are redacted", { concurrency: false }, () => {
+  const KEY = `0x${"cd".repeat(32)}`;
+  const failingConnect = {
+    connect: async () => {
+      throw new Error(`handshake failed for ${KEY}`);
+    },
+  };
+
+  test("a connect failure does not echo an env secret", async () => {
+    await assert.rejects(
+      () => createStdioMcpCaller({ env: { SIC_PRIVATE_KEY: KEY } }, failingConnect),
+      (error: Error) => error.message.includes("[redacted]") && !error.message.includes(KEY),
+    );
+  });
+
+  test("SicMcpService.start redacts a connect failure too", async () => {
+    await assert.rejects(
+      () => SicMcpService.start(mockRuntime(null), { env: { SIC_PRIVATE_KEY: KEY } }, failingConnect),
+      (error: Error) => error.message.includes("[redacted]") && !error.message.includes(KEY),
+    );
+  });
+});
+
+describe("MCP client identity", { concurrency: false }, () => {
+  test("the client version comes from the package manifest, not a literal", () => {
+    const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string };
+    assert.equal(pluginVersion(), manifest.version);
+    assert.notEqual(pluginVersion(), "0.0.0", "the manifest was read, not the fallback");
   });
 });

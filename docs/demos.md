@@ -42,11 +42,11 @@ They do not exercise the ElizaOS plugin itself (actions, guards, redaction, spen
 
 ## Two-agent happy path
 
-`npm run demo` starts a fresh Anvil (chain 31337), deploys the unmodified upstream script, starts **two** `sic-escrow-mcp@0.1.0` servers with separate signer keys (poster and worker), and settles one 1 USDC task: `post -> claim -> submit -> accept`. It also shows two negative paths (poster claiming their own task, accept before submit) and asserts exact USDC deltas (poster `-1.000000`, worker `+0.995000`, treasury `+0.005000`, escrow `0`). It writes `logs/demo-transcript.log` (versions, tx hashes, exact deltas). Override the Anvil port with `SIC_DEMO_PORT`.<!-- claim: demo-usdc-deltas -->
+`npm run demo` starts a fresh Anvil (chain 31337), deploys the unmodified upstream script, starts **two** `sic-escrow-mcp` servers (the version pinned in `package.json`) with separate signer keys (poster and worker), and settles one 1 USDC task: `post -> claim -> submit -> accept`. It also shows two negative paths (poster claiming their own task, accept before submit) and asserts exact USDC deltas (poster `-1.000000`, worker `+0.995000`, treasury `+0.005000`, escrow `0`). It writes `logs/demo-transcript.log` (versions, tx hashes, exact deltas). Override the Anvil port with `SIC_DEMO_PORT`.<!-- claim: demo-usdc-deltas -->
 
 ## Edge-scenario demo
 
-`npm run demo:edge` uses the same harness but walks the lifecycle branches a happy path never reaches. It starts a fresh Anvil (port 18546, `SIC_DEMO_EDGE_PORT` to override), deploys the unmodified upstream script, and runs **three** `sic-escrow-mcp@0.1.0` signers (poster #3, worker #4, arbiter #2). Each scenario is its own task, and each asserts exact USDC deltas (zero tolerance, sign included) plus USDC conservation:
+`npm run demo:edge` uses the same harness but walks the lifecycle branches a happy path never reaches. It starts a fresh Anvil (port 18546, `SIC_DEMO_EDGE_PORT` to override), deploys the unmodified upstream script, and runs **three** `sic-escrow-mcp` signers (poster #3, worker #4, arbiter #2). Each scenario is its own task, and each asserts exact USDC deltas (zero tolerance, sign included) plus USDC conservation:
 
 | Scenario | What it proves | Exact deltas |
 |---|---|---|
@@ -59,7 +59,7 @@ Chain time is moved with `evm_increaseTime` + `evm_mine` (the 3-day review windo
 
 ## Visual demo
 
-Both transcripts are rendered to SVG from the real run - no hand-drawn screenshot. A passing `npm run demo` / `npm run demo:edge` rewrites the transcripts and the images as one transaction (staged temp files, backups and a rollback, so a failed run never leaves a partial overwrite); pass `--no-write` to skip it. `npm run svg -- logs/demo-transcript.log docs/demo.svg "npm run demo"` regenerates one from a committed transcript.
+Both transcripts are rendered to SVG from the real run - no hand-drawn screenshot. A passing `npm run demo` / `npm run demo:edge` rewrites the transcripts and the images as one transaction (staged temp files, backups and a rollback, so a failed run never leaves a partial overwrite); pass `--no-write` to skip it. `npm run svg -- logs/demo-transcript.log docs/demo.svg "npm run demo - SIC two-agent Anvil demo"` regenerates one from a committed transcript, and the committed SVGs are checked against the committed transcripts (a stale image fails `npm test`).<!-- claim: demo-svg-fresh -->
 
 ![Two-agent Anvil demo: post, claim, submit, accept with exact USDC deltas](demo.svg)
 
@@ -67,10 +67,10 @@ Both transcripts are rendered to SVG from the real run - no hand-drawn screensho
 
 ## CI
 
-`.github/workflows/ci.yml` runs `npm ci`, `npm run typecheck`, `npm test`, `npm run build` and a package-content assertion (`npm pack --dry-run --json` must contain `dist/plugin.js`, `dist/plugin.d.ts`, `README.md`, `LICENSE` and `SECURITY.md`).<!-- claim: ci-steps -->
+`.github/workflows/ci.yml` runs two jobs. The `test` job (matrix Node 24/26) runs `npm ci`, `npm run typecheck`, `npm test`, `npm run test:invariants` (the I1-I19 spend-cap, ledger, mainnet-gate and redaction invariants from `test/invariants/`) and `npm run build`, then asserts the package content (`npm pack --dry-run --json` must contain `dist/plugin.js`, `dist/plugin.d.ts`, `README.md`, `LICENSE` and `SECURITY.md`). The `consumer-smoke` job runs `npm ci` and `npm run test:consumer`: it packs the plugin, installs the tarball together with `sic-escrow-mcp` (from the registry in CI - the local fallback is disabled there - at exactly the version the plugin pins) in a clean temporary project, imports the package and starts the MCP service through its public API.<!-- claim: ci-steps -->
 
 Matrix rationale: `@elizaos/core` - a peer dependency (installed for tests through devDependencies) imported by `src/service.ts` - declares `engines.node >= 24`, so Node 20/22 are unsupported legs and were dropped. The matrix is Node 24 (the declared floor and oldest LTS) and Node 26 (the current LTS line, used for local verification); this package's own `engines` mirrors the floor (`>=24`).<!-- claim: node-floor-24 -->
 
-The workflow uses no secrets and never starts `sic-escrow-mcp` (the unit tests use a mock MCP caller); the smoke test stays manual because it starts the real server - `npm run smoke:mcp` writes `logs/mcp-smoke.log`. The workflow assumes this directory is the repository root (the package's own repo).
+The workflow uses no secrets. The unit tests use a mock MCP caller; the separate `consumer-smoke` job does start the real `sic-escrow-mcp` server - in a clean temporary project, with no chain, no keys and no `SIC_*` environment. The manual `npm run smoke:mcp` stays out of CI because it writes `logs/mcp-smoke.log`. The workflow assumes this directory is the repository root (the package's own repo).
 
-CI is green on GitHub for both Node 24 and Node 26 (see the Actions page: https://github.com/Sobkq/sic-escrow-elizaos/actions): every step (`npm ci`, `npm run typecheck`, `npm test`, `npm run build`, package-content assertion) passed on both legs.<!-- claim: ci-green-node-24-26 -->
+CI is green on GitHub for both Node 24 and Node 26 (see the Actions page: https://github.com/Sobkq/sic-escrow-elizaos/actions): every step of both jobs (`npm ci`, `npm run typecheck`, `npm test`, `npm run test:invariants`, `npm run build`, package-content assertion, `npm run test:consumer`) passed on both legs.<!-- claim: ci-green-node-24-26 -->

@@ -16,7 +16,7 @@ import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { createStdioMcpCaller, sicMcpEntry, type McpToolCaller } from "../src/mcp.js";
+import { createStdioMcpCaller, SIC_MCP_PACKAGE, sicMcpEntry, type McpToolCaller } from "../src/mcp.js";
 import { parseAnvilAccounts, type AnvilAccount } from "./anvil-accounts.js";
 import { transcriptToSvg } from "./render-svg.js";
 import { artifactsEnabled, publishArtifacts, type ArtifactFs } from "./transcript-store.js";
@@ -48,7 +48,18 @@ export function findRepoRoot(
 export const REPO_ROOT = findRepoRoot(PACKAGE_ROOT);
 export const UPSTREAM_ROOT = path.join(REPO_ROOT, "work", "upstream", "sic-escrow");
 export const UPSTREAM_REPO = "https://github.com/siccfo/sic-escrow";
-export const MCP_PACKAGE = "sic-escrow-mcp@0.1.0";
+
+/** Version pinned in package.json - the one source, so a transcript never prints a stale one. */
+function pinnedMcpVersion(): string {
+  const manifest = JSON.parse(readFileSync(path.join(PACKAGE_ROOT, "package.json"), "utf8")) as {
+    dependencies?: Record<string, string>;
+  };
+  const version = manifest.dependencies?.[SIC_MCP_PACKAGE];
+  if (!version) throw new Error(`package.json does not pin ${SIC_MCP_PACKAGE}.`);
+  return version;
+}
+
+export const MCP_PACKAGE = `${SIC_MCP_PACKAGE}@${pinnedMcpVersion()}`;
 
 /**
  * Known repositories for foundry.lock entries (`lib/<name>`): the lock pins a
@@ -461,14 +472,21 @@ export function createTranscript(options: FlushOptions, argv: readonly string[] 
  */
 export async function runDemo(transcript: Transcript, body: () => Promise<void>): Promise<void> {
   let outcome = "FAILED";
+  let failed = false;
   try {
     await body();
     outcome = transcript.okOutcome;
   } catch (error) {
+    failed = true;
     console.error(error instanceof Error ? error.message : String(error));
     outcome = `FAILED: ${firstLine(error instanceof Error ? error.message : String(error))}`;
-  } finally {
+  }
+  try {
     transcript.flush(outcome);
+  } catch (flushError) {
+    // A failing publish must never hide why the run failed in the first place.
+    if (!failed) throw flushError;
+    console.error(`transcript flush failed: ${flushError instanceof Error ? flushError.message : String(flushError)}`);
   }
   process.exitCode = outcome === transcript.okOutcome ? 0 : 1;
 }

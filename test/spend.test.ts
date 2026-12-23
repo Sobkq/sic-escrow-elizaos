@@ -9,6 +9,7 @@ import os from "node:os";
 import path from "node:path";
 import { describe, test } from "node:test";
 import { guardedCall, SpendTracker, totalSpendCapBaseUnits } from "../src/guards.js";
+import { ledgerLockPath } from "../src/guards/spend.js";
 import { mockCaller } from "./mock.js";
 
 const LOCAL = async () => 31337;
@@ -97,6 +98,33 @@ describe("total spend cap (SIC_MCP_MAX_TOTAL_USDC, default 10)", { concurrency: 
     assert.equal(new SpendTracker({ SIC_SPEND_LEDGER: file }).degraded, true);
   });
 
+  test("reserve: a repaired ledger re-enables spending in the same process (no restart)", async (t) => {
+    const dir = tempDir(t);
+    const file = path.join(dir, "spend.jsonl");
+    writeFileSync(file, "corrupted by a crash\n");
+    const spend = new SpendTracker({ SIC_SPEND_LEDGER: file });
+    assert.equal(spend.degraded, true);
+    await assert.rejects(() => spend.reserve(1_000_000n), /writes disabled/);
+    writeFileSync(file, ""); // the operator repairs the ledger
+    const reservation = await spend.reserve(1_000_000n);
+    assert.equal(spend.degraded, false, "a readable ledger clears the degraded flag without a restart");
+    await reservation.release();
+    const restarted = new SpendTracker({ SIC_SPEND_LEDGER: file });
+    assert.equal(restarted.degraded, false);
+    assert.equal(restarted.total, 0n);
+  });
+
+  test("lock path: two spellings of one ledger share one lock on Windows only", () => {
+    const lower = path.join("ledger dir", "spend.jsonl");
+    const upper = path.join("LEDGER DIR", "SPEND.JSONL");
+    if (process.platform === "win32") {
+      assert.equal(ledgerLockPath(lower), ledgerLockPath(upper), "Windows is case-insensitive: one lock");
+    } else {
+      assert.notEqual(ledgerLockPath(lower), ledgerLockPath(upper), "POSIX is case-sensitive: distinct files, distinct locks");
+    }
+    assert.equal(ledgerLockPath("spend.jsonl"), ledgerLockPath(path.resolve("spend.jsonl")), "relative and absolute spellings agree");
+  });
+
   test("total spend: a malformed SIC_MCP_MAX_TOTAL_USDC fails closed", () => {
     assert.throws(() => totalSpendCapBaseUnits({ SIC_MCP_MAX_TOTAL_USDC: "abc" }), /must be a decimal USDC amount/);
     assert.throws(() => totalSpendCapBaseUnits({ SIC_MCP_MAX_TOTAL_USDC: "-5" }), /must be a decimal USDC amount/);
@@ -160,56 +188,69 @@ describe("total spend cap (SIC_MCP_MAX_TOTAL_USDC, default 10)", { concurrency: 
     assert.equal(new SpendTracker(env).total, 5_000_000n);
   });
 
-  /** One ledger write that writes only half the line (and then either finishes or throws). */
-  function halfWrite(realWrite: typeof fs.writeSync, onSecondCall: "complete" | "throw"): typeof fs.writeSync {
+  /**
+   * Patches fs.writeSync for the ledger file only - the ledger is recognized by
+   * the path it was opened with, never by the shape of the line. The first
+   * ledger write is cut in half; the second either completes it or fails with
+   * ENOSPC. Returns the restore function.
+   */
+  function halfWriteLedger(ledger: string, secondWrite: "complete" | "throw"): () => void {
+    const realOpen = fs.openSync;
+    const realWrite = fs.writeSync;
+    const wanted = path.resolve(ledger);
+    let ledgerFd: number | undefined;
     let calls = 0;
-    return ((fd: number, data: string | Buffer, ...rest: unknown[]) => {
-      const text = typeof data === "string" ? data : data.toString("utf8");
-      if (text.includes('"kind":"reserve"')) {
+    fs.openSync = ((file: fs.PathLike, flags: fs.OpenMode, ...rest: unknown[]) => {
+      const fd = (realOpen as (...args: unknown[]) => number)(file, flags, ...rest);
+      if (String(file) === wanted && flags === "a") ledgerFd = fd;
+      return fd;
+    }) as typeof fs.openSync;
+    fs.writeSync = ((fd: number, data: string | Buffer, ...rest: unknown[]) => {
+      if (ledgerFd !== undefined && fd === ledgerFd) {
         calls += 1;
-        const half = Math.floor(text.length / 2);
-        if (calls === 1) return typeof data === "string" ? realWrite(fd, text.slice(0, half)) : realWrite(fd, data, 0, half);
-        if (onSecondCall === "throw") throw Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" });
+        const offset = typeof rest[0] === "number" ? rest[0] : 0;
+        const length = typeof rest[1] === "number" ? rest[1] : typeof data === "string" ? data.length : data.length - offset;
+        if (calls === 1) {
+          const half = Math.max(1, Math.floor(length / 2));
+          return typeof data === "string" ? realWrite(fd, data.slice(offset, offset + half)) : realWrite(fd, data, offset, half);
+        }
+        if (calls === 2 && secondWrite === "throw") throw Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" });
       }
       return (realWrite as (...args: unknown[]) => number)(fd, data, ...rest);
     }) as typeof fs.writeSync;
+    syncBuiltinESMExports();
+    return () => {
+      fs.openSync = realOpen;
+      fs.writeSync = realWrite;
+      syncBuiltinESMExports();
+    };
   }
 
   test("ledger: a short write is completed, never a torn line", async (t) => {
     const dir = tempDir(t);
     const file = path.join(dir, "spend.jsonl");
-    const env = { SIC_SPEND_LEDGER: file };
-    const realWrite = fs.writeSync;
-    fs.writeSync = halfWrite(realWrite, "complete");
-    syncBuiltinESMExports();
+    const restore = halfWriteLedger(file, "complete");
     try {
-      await new SpendTracker(env).reserve(1_000_000n);
+      await new SpendTracker({ SIC_SPEND_LEDGER: file }).reserve(1_000_000n);
     } finally {
-      fs.writeSync = realWrite;
-      syncBuiltinESMExports();
+      restore();
     }
-    const restarted = new SpendTracker(env);
+    const restarted = new SpendTracker({ SIC_SPEND_LEDGER: file });
     assert.equal(restarted.degraded, false, "the ledger is readable: the half line was completed");
     assert.equal(restarted.total, 1_000_000n);
-    const lines = readFileSync(file, "utf8").trim().split("\n");
-    assert.equal(lines.length, 1);
-    assert.equal((JSON.parse(lines[0] ?? "") as Record<string, unknown>).kind, "reserve");
+    assert.equal(readFileSync(file, "utf8").trim().split("\n").length, 1);
   });
 
   test("ledger: a failed write is rolled back, the ledger stays readable", async (t) => {
     const dir = tempDir(t);
     const file = path.join(dir, "spend.jsonl");
-    const env = { SIC_SPEND_LEDGER: file };
-    const realWrite = fs.writeSync;
-    fs.writeSync = halfWrite(realWrite, "throw");
-    syncBuiltinESMExports();
+    const restore = halfWriteLedger(file, "throw");
     try {
-      await assert.rejects(() => new SpendTracker(env).reserve(1_000_000n), /could not be written/);
+      await assert.rejects(() => new SpendTracker({ SIC_SPEND_LEDGER: file }).reserve(1_000_000n), /could not be written/);
     } finally {
-      fs.writeSync = realWrite;
-      syncBuiltinESMExports();
+      restore();
     }
-    const restarted = new SpendTracker(env);
+    const restarted = new SpendTracker({ SIC_SPEND_LEDGER: file });
     assert.equal(restarted.degraded, false, "the partial line is rolled back");
     assert.equal(restarted.total, 0n);
     assert.equal(readFileSync(file, "utf8"), "", "no torn bytes are left in the ledger");
@@ -233,6 +274,38 @@ describe("total spend cap (SIC_MCP_MAX_TOTAL_USDC, default 10)", { concurrency: 
     assert.equal(restarted.degraded, false);
     assert.equal(restarted.total, 5_000_000n, "the retried settle is durable");
     await assert.rejects(() => reservation.settle(), /already finalized/, "a durable outcome is final");
+  });
+
+  test("settle: a retry after a durable-but-reported-failed outcome is a no-op, not an error", async (t) => {
+    const dir = tempDir(t);
+    const file = path.join(dir, "spend.jsonl");
+    const spend = new SpendTracker({ SIC_SPEND_LEDGER: file });
+    const reservation = await spend.reserve(5_000_000n);
+    const realFsync = fs.fsyncSync;
+    const realTruncate = fs.truncateSync;
+    let fsyncs = 0;
+    // The settle line is written and fsynced, then the append is reported as
+    // failed; the rollback fails too, so the outcome stays durable on disk.
+    fs.fsyncSync = ((fd: number) => {
+      fsyncs += 1;
+      realFsync(fd);
+      if (fsyncs === 2) throw Object.assign(new Error("EIO: i/o error"), { code: "EIO" });
+    }) as typeof fs.fsyncSync;
+    fs.truncateSync = (() => {
+      throw Object.assign(new Error("EPERM: operation not permitted"), { code: "EPERM" });
+    }) as unknown as typeof fs.truncateSync;
+    syncBuiltinESMExports();
+    try {
+      await assert.rejects(() => reservation.settle(), /could not be written/);
+    } finally {
+      fs.fsyncSync = realFsync;
+      fs.truncateSync = realTruncate;
+      syncBuiltinESMExports();
+    }
+    assert.equal(readFileSync(file, "utf8").trim().split("\n").length, 2, "the settle line reached the ledger");
+    await reservation.settle(); // the recorded outcome is accepted, not "no longer in the ledger"
+    assert.equal(spend.total, 5_000_000n);
+    assert.equal(readFileSync(file, "utf8").trim().split("\n").length, 2, "the retry appended nothing");
   });
 
   test("ledger: an explicit kind:\"spend\" is rejected, a legacy line without kind still counts", async (t) => {

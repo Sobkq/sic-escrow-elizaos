@@ -6,6 +6,7 @@ import path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport, type StdioServerParameters } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { redactEnvValues } from "./guards.js";
+import { errorMessage } from "./guards/redact.js";
 
 export type McpToolResult = { text: string; isError: boolean };
 
@@ -225,11 +226,28 @@ export function redactedStderr(
   return (chunk) => sink(redactEnvValues(String(chunk), env));
 }
 
+/**
+ * The plugin's own version, read from the manifest next to the running module
+ * (`src/` in tests, `dist/` when built - both one level below the package
+ * root): the MCP client handshake must never drift from the published package.
+ * A manifest that cannot be read falls back to "0.0.0" - the version is
+ * informational and must not stop the client.
+ */
+export function pluginVersion(): string {
+  try {
+    const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version?: unknown };
+    if (typeof manifest.version === "string" && manifest.version !== "") return manifest.version;
+  } catch {
+    // fall through to the neutral value
+  }
+  return "0.0.0";
+}
+
 async function connectStdio(options: SicMcpOptions, timeoutMs: number): Promise<McpClientLike> {
   const env = { ...process.env, ...options.env };
   const transport = new StdioClientTransport({ ...sicMcpServerParams(options), stderr: "pipe" });
   transport.stderr?.on("data", redactedStderr(env));
-  const client = new Client({ name: "sic-elizaos-plugin", version: "0.0.1" });
+  const client = new Client({ name: "sic-elizaos-plugin", version: pluginVersion() });
   await withTimeout(client.connect(transport), timeoutMs, "MCP connect", () => {
     void transport.close();
   });
@@ -237,8 +255,16 @@ async function connectStdio(options: SicMcpOptions, timeoutMs: number): Promise<
 }
 
 export async function createStdioMcpCaller(options: SicMcpOptions = {}, deps: McpCallerDeps = {}): Promise<McpToolCaller> {
-  const timeout = mcpTimeoutMs({ ...process.env, ...options.env });
-  const client = deps.connect ? await withTimeout(deps.connect(), timeout, "MCP connect") : await connectStdio(options, timeout);
+  const env = { ...process.env, ...options.env };
+  const timeout = mcpTimeoutMs(env);
+  let client: McpClientLike;
+  try {
+    client = deps.connect ? await withTimeout(deps.connect(), timeout, "MCP connect") : await connectStdio(options, timeout);
+  } catch (error) {
+    // A startup error can quote the command, the env or server output: it is
+    // redacted here, before it reaches the agent or a log.
+    throw new Error(redactEnvValues(errorMessage(error), env));
+  }
   return {
     async listTools(): Promise<string[]> {
       const { tools } = await withTimeout(client.listTools(), timeout, "MCP listTools");

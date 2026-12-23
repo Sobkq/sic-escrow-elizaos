@@ -78,7 +78,7 @@ Every MCP call has a timeout: 60 s by default, overridable with `SIC_MCP_TIMEOUT
 
 ## Read-only Base mainnet check
 
-`npm run mainnet:check` inspects the live deployment with **no key at all**: the script refuses to run when `SIC_PRIVATE_KEY` or `SIC_MCP_ALLOW_WRITES` is set, calls only read tools (`sic_config`, `sic_list_tasks`, `sic_read_task`) and sends no transaction.
+`npm run mainnet:check` inspects the live deployment with **no key at all**: the script refuses to run when `SIC_PRIVATE_KEY` or `SIC_MCP_ALLOW_WRITES` is set, calls only read tools (`sic_config`, `sic_list_tasks`, `sic_read_task`) and sends no transaction. It launches the pinned server through `npx` (`npx -y sic-escrow-mcp`), never `node` with npx flags.<!-- claim: mainnet-check-npx -->
 
 ```bash
 SIC_RPC_URL=https://mainnet.base.org \

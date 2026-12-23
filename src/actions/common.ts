@@ -4,7 +4,7 @@
 import type { ActionResult, HandlerOptions, IAgentRuntime } from "@elizaos/core";
 import { parseUsdc } from "../guards.js";
 import type { McpToolResult } from "../mcp.js";
-import { SIC_MCP_SERVICE, type SicMcpService } from "../service.js";
+import { SIC_MCP_SERVICE, SicMcpService } from "../service.js";
 
 /**
  * The only capability actions use from `SicMcpService`: one guarded MCP tool
@@ -17,8 +17,18 @@ export interface SicToolCaller {
 
 /** Looks up the MCP service owned by SicMcpService; actions never spawn a client themselves. */
 export function getCaller(runtime: IAgentRuntime): SicToolCaller {
-  const service = runtime.getService<SicMcpService>(SIC_MCP_SERVICE);
-  if (!service) throw new Error(`SIC MCP service is not registered (${SIC_MCP_SERVICE}).`);
+  const service: unknown = runtime.getService(SIC_MCP_SERVICE);
+  if (service === null || service === undefined) {
+    throw new Error(`SIC MCP service is not registered (${SIC_MCP_SERVICE}).`);
+  }
+  // A service registered under the same name but of another type would be a
+  // silent guard bypass (allowlist, caps, mainnet gate, redaction live in
+  // SicMcpService.callTool): only the real service is ever called.
+  if (!(service instanceof SicMcpService)) {
+    throw new Error(
+      `SIC MCP service "${SIC_MCP_SERVICE}" is not a SicMcpService (got ${service.constructor?.name ?? typeof service}); refusing to call it without the guards.`,
+    );
+  }
   return service;
 }
 

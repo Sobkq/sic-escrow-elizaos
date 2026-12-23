@@ -9,12 +9,37 @@
  *   SIC_USDC_ADDRESS=0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913 \
  *   npm run mainnet:check
  */
-import { createStdioMcpCaller, type McpToolCaller } from "../src/mcp.js";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { createStdioMcpCaller, SIC_MCP_PACKAGE, type McpToolCaller, type SicMcpOptions } from "../src/mcp.js";
 import { BASE_MAINNET_CHAIN_ID, rpcChainId, SIC_WRITE_TOOL_NAMES } from "../src/guards.js";
 
-const MCP_PACKAGE = "sic-escrow-mcp@0.1.0";
+const PACKAGE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const READ_TOOLS = ["sic_config", "sic_list_tasks", "sic_read_task"] as const;
 const TASK_SAMPLE = 5;
+
+/**
+ * The npx spec of the MCP server, from the one source that pins it:
+ * `dependencies["sic-escrow-mcp"]` in package.json (never a second hardcode).
+ */
+export function pinnedMcpSpec(): string {
+  const manifest = JSON.parse(readFileSync(path.join(PACKAGE_ROOT, "package.json"), "utf8")) as {
+    dependencies?: Record<string, string>;
+  };
+  const version = manifest.dependencies?.[SIC_MCP_PACKAGE];
+  if (!version) throw new Error(`package.json does not pin ${SIC_MCP_PACKAGE}.`);
+  return `${SIC_MCP_PACKAGE}@${version}`;
+}
+
+/**
+ * Options for the read-only MCP caller. The command must be npx: the caller
+ * defaults `command` to process.execPath, and `node -y <pkg>` is not a command
+ * that runs anything - the -y/package flags belong to npx.
+ */
+export function mainnetCallerOptions(env: NodeJS.ProcessEnv = process.env): SicMcpOptions {
+  return { command: "npx", args: ["-y", pinnedMcpSpec()], env };
+}
 
 function fail(message: string): never {
   console.error(message);
@@ -45,7 +70,7 @@ async function main(): Promise<void> {
     console.log(`chain ${BASE_MAINNET_CHAIN_ID}: SIC_MAINNET=true set for the read-only child process`);
   }
 
-  const caller: McpToolCaller = await createStdioMcpCaller({ args: ["-y", MCP_PACKAGE], env });
+  const caller: McpToolCaller = await createStdioMcpCaller(mainnetCallerOptions(env));
 
   /** The only door: read tools from the fixed list, never a write tool. */
   const call = async (name: (typeof READ_TOOLS)[number], args: Record<string, unknown> = {}): Promise<string> => {
@@ -75,9 +100,12 @@ async function main(): Promise<void> {
   }
 }
 
-try {
-  await main();
-} catch (error) {
-  console.error(error instanceof Error ? error.message : String(error));
-  process.exitCode = 1;
+// Only run as a CLI: tests import the pure option builders above.
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  try {
+    await main();
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exitCode = 1;
+  }
 }

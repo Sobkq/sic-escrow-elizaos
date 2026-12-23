@@ -75,15 +75,20 @@ describe("I1-I7, I10: spend cap and ledger invariants", { concurrency: false }, 
     assert.equal(traced.total, USDC, "traceability does not release the unknown spend");
   });
 
-  test("I2: a dry run proves nothing was sent and releases the reservation", async () => {
+  test("I2: a clean dry run releases; an isError keeps the reservation even with a dryRun body", async (t) => {
     const spend = new SpendTracker({});
     await post(mockCaller(DRY), spend, { amountUsdc: "5" });
     assert.equal(spend.total, 0n);
     await post(mockCaller(REAL), spend, { amountUsdc: "5" });
     assert.equal(spend.total, 5n * USDC, "the released slot is spendable again");
-    const dryError = new SpendTracker({});
-    await post(mockCaller({ text: '{"dryRun":true}', isError: true }), dryError, { amountUsdc: "5" });
-    assert.equal(dryError.total, 0n, "an explicit dry run wins over isError: nothing was sent");
+    // I1's rule wins over a dryRun body: an isError can arrive after the send,
+    // so the failed call's text is not proof of no-send.
+    const dir = tempDir(t);
+    const env = { SIC_SPEND_LEDGER: path.join(dir, "dry-error.jsonl") };
+    const dryError = new SpendTracker(env);
+    await post(mockCaller({ text: '{"dryRun":true}', isError: true }), dryError, { amountUsdc: "5" }, env);
+    assert.equal(dryError.total, 5n * USDC, "an isError keeps the amount counted");
+    assert.deepEqual(outcomeKinds(env), ["unknown"], "booked as unknown: never released");
   });
 
   test("I3: a transport error keeps the reservation", async () => {

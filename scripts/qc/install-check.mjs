@@ -134,14 +134,22 @@ try {
   console.log(`plugin tarball: ${path.basename(pluginTarball)}`);
 
   let mcpSpec;
+  let mcpSource;
   try {
     run("npm", ["view", `${SIC_MCP_PACKAGE}@${version}`, "version"], consumer, { capture: true });
     mcpSpec = `${SIC_MCP_PACKAGE}@${version}`;
+    mcpSource = "registry";
   } catch {
     const local = localMcpPackage();
     if (!local) throw new Error(`${SIC_MCP_PACKAGE}@${version} is not in the registry and no local copy exists.`);
+    // In CI the smoke must prove the published package, never a locally packed copy:
+    // a local fallback there would hide a version that consumers cannot install.
+    if (process.env.CI === "true" || process.env.SIC_CONSUMER_REQUIRE_REGISTRY === "true") {
+      throw new Error(`${SIC_MCP_PACKAGE}@${version} is not in the registry; the local fallback is disabled in CI.`);
+    }
     console.log(`${SIC_MCP_PACKAGE}@${version} not in the registry: packing ${local}`);
     mcpSpec = pack(local, tmp);
+    mcpSource = "local tarball";
   }
 
   // The plugin's peer dependency must be present like in a real ElizaOS app.
@@ -169,6 +177,12 @@ try {
   if (existsSync(nested)) {
     throw new Error(`${SIC_MCP_PACKAGE} was nested under the plugin (${nested}); the smoke would not prove hoisting.`);
   }
+  // Whatever the source, the consumer must run exactly the version the plugin pins.
+  const installedMcp = JSON.parse(readFileSync(path.join(consumer, "node_modules", SIC_MCP_PACKAGE, "package.json"), "utf8"));
+  if (installedMcp.version !== version) {
+    throw new Error(`consumer installed ${SIC_MCP_PACKAGE}@${installedMcp.version}, but the plugin pins ${version}.`);
+  }
+  console.log(`${SIC_MCP_PACKAGE}@${version} installed in the consumer from: ${mcpSource}`);
 
   writeFileSync(
     path.join(consumer, "smoke.mjs"),

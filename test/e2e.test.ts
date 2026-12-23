@@ -3,7 +3,7 @@
 // call reach the mock MCP caller. No server, no chain, no keys.
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import type { HandlerOptions } from "@elizaos/core";
+import type { HandlerOptions, IAgentRuntime } from "@elizaos/core";
 import { sicAcceptTaskAction } from "../src/actions/acceptTask.js";
 import { sicPostTaskAction } from "../src/actions/postTask.js";
 import { SIC_MCP_SERVICE, SicMcpService } from "../src/service.js";
@@ -20,6 +20,23 @@ describe("e2e: action -> service -> guards -> caller", { concurrency: false }, (
     const result = await sicAcceptTaskAction.handler(runtime, message("accept task 7"), undefined, withParams({ taskId: "7" }));
     assert.equal(result.success, true);
     assert.deepEqual(caller.calls, [{ name: "sic_accept", args: { taskId: "7" } }]);
+  });
+
+  test("a foreign service under sic_mcp is refused: the action never calls it", async () => {
+    const calls: string[] = [];
+    const fake = {
+      callTool: async (name: string) => {
+        calls.push(name);
+        return { text: "unguarded", isError: false };
+      },
+    };
+    const runtime = {
+      getService: (serviceType: string) => (serviceType === SIC_MCP_SERVICE ? fake : null),
+    } as unknown as IAgentRuntime;
+    const result = await sicAcceptTaskAction.handler(runtime, message("accept task 7"), undefined, withParams({ taskId: "7" }));
+    assert.equal(result.success, false);
+    assert.match(String(result.text), /not a SicMcpService/);
+    assert.deepEqual(calls, []);
   });
 
   test("the spend cap refuses an over-cap post before the caller", async () => {

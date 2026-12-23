@@ -51,6 +51,7 @@
     "build": "tsc -p tsconfig.build.json",
     "prepack": "npm run build",
     "test": "tsx --test \"test/*.test.ts\" \"test/scripts/*.test.ts\"",
+    "test:invariants": "tsx --test \"test/invariants/*.test.ts\"",
     "test:consumer": "tsx --test \"test/consumer/*.test.ts\"",
     "qc:install": "node scripts/qc/install-check.mjs",
     "typecheck": "tsc --noEmit",
