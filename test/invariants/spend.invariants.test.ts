@@ -4,8 +4,10 @@
 // real-runtime.invariants.test.ts. Table: README.md in this directory.
 import assert from "node:assert/strict";
 import path from "node:path";
+import { spawnSync } from "node:child_process";
 import { describe, test } from "node:test";
-import { writeFileSync } from "node:fs";
+import { setTimeout as delay } from "node:timers/promises";
+import { existsSync, unlinkSync, writeFileSync } from "node:fs";
 import { guardedCall } from "../../src/guards.js";
 import { SpendTracker } from "../../src/guards/spend.js";
 import type { McpToolResult } from "../../src/mcp.js";
@@ -21,6 +23,12 @@ import {
   USDC,
   isErrorKeepsReservation,
 } from "./helpers.js";
+
+/** I11 as a predicate: after a crashed holder the lock must not be left behind. */
+const lockWasConsumed = (lockStillThere: boolean): boolean => !lockStillThere;
+
+/** I12 as a predicate: a reservation must stay pending while a live holder owns the lock. */
+const waitsForLiveLock = (outcome: "pending" | "reserved" | "refused"): boolean => outcome === "pending";
 
 describe("I1-I7, I10: spend cap and ledger invariants", { concurrency: false }, () => {
   test("I1: an isError after the call was made keeps the reservation (5 x 5 USDC -> 2 pass)", async (t) => {
@@ -123,6 +131,45 @@ describe("I1-I7, I10: spend cap and ledger invariants", { concurrency: false }, 
   });
 });
 
+// The lock file is the only thing serializing two plugin processes on one
+// ledger: these probes pin its lifecycle (owner, staleness, removal).
+describe("I11-I12: the cross-process ledger lock", { concurrency: false }, () => {
+  test("I11: a crashed holder's lock is taken over at once and removed", async (t) => {
+    const dir = tempDir(t);
+    const env = { SIC_SPEND_LEDGER: path.join(dir, "spend.jsonl") };
+    const lock = `${env.SIC_SPEND_LEDGER}.lock`;
+    const dead = spawnSync(process.execPath, ["-e", ""]).pid; // a process that already exited
+    writeFileSync(lock, `${JSON.stringify({ pid: dead, token: "crashed", ts: Date.now() })}\n`);
+    const reservation = await new SpendTracker(env).reserve(USDC);
+    assert.equal(reservation.amount, USDC);
+    assert.equal(lockWasConsumed(existsSync(lock)), true, "the crashed holder's lock is consumed, not waited out");
+  });
+
+  test("I12: a live holder blocks a reservation until the lock is released", async (t) => {
+    const dir = tempDir(t);
+    const env = { SIC_SPEND_LEDGER: path.join(dir, "spend.jsonl") };
+    const lock = `${env.SIC_SPEND_LEDGER}.lock`;
+    writeFileSync(lock, `${JSON.stringify({ pid: process.pid, token: "live-holder", ts: Date.now() })}\n`);
+    let outcome: "pending" | "reserved" | "refused" = "pending";
+    let failure: unknown;
+    const pending = new SpendTracker(env).reserve(USDC).then(
+      () => {
+        outcome = "reserved";
+      },
+      (error: unknown) => {
+        outcome = "refused";
+        failure = error;
+      },
+    );
+    await delay(250);
+    assert.equal(waitsForLiveLock(outcome), true, `the reservation must wait for the live holder (got ${outcome})`);
+    unlinkSync(lock);
+    await pending;
+    assert.equal(outcome, "reserved", `the reservation finishes once the lock is gone (${String(failure)})`);
+    assert.equal(existsSync(lock), false, "the released lock is removed");
+  });
+});
+
 // One mutant per invariant (I2-I8): each test reproduces the bug the invariant
 // exists to catch and asserts that the invariant's own check goes false. A
 // mutant that still passes means the invariant is not actually probing anything.
@@ -182,6 +229,25 @@ describe("N2-N8: negative controls (a buggy fake must break the invariant)", { c
     const caller = mockCaller(REAL);
     await caller.callTool("sic_post_task", { amountUsdc: "6" }); // the guard is not applied
     assert.equal(caller.calls.length, 1, "without the cap the 6 USDC post reaches the caller");
+  });
+
+  test("N10: a lock that is never consumed breaks I11", async (t) => {
+    const dir = tempDir(t);
+    const lock = path.join(dir, "spend.jsonl.lock");
+    writeFileSync(lock, `${JSON.stringify({ pid: process.pid, token: "crashed", ts: Date.now() })}\n`);
+    const ignoresLock = { reserve: async (amount: bigint) => ({ id: "unlocked", amount }) };
+    await ignoresLock.reserve(USDC);
+    assert.equal(lockWasConsumed(existsSync(lock)), false, "an unconsumed lock stays behind, so I11 would fail");
+  });
+
+  test("N11: a reservation that ignores the lock file breaks I12", async () => {
+    // The no-lock mutant: nothing looks at the lock, so the reservation never waits.
+    const unlocked = { reserve: async (amount: bigint) => ({ id: "unlocked", amount }) };
+    const outcome = await Promise.race([
+      unlocked.reserve(5n * USDC).then(() => "reserved" as const),
+      delay(250).then(() => "pending" as const),
+    ]);
+    assert.equal(waitsForLiveLock(outcome), false, "without the lock the reservation does not wait for the live holder");
   });
 
   test("N8: rethrowing a settle failure breaks I8", async () => {

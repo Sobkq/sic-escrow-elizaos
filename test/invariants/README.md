@@ -24,6 +24,8 @@ npx tsx --test "test/invariants/*.test.ts"
 | I8 | `settle()` po udanej tx nie zamienia sukcesu w porazke bez taskId | unit | straznik: `isError=false`, taskId, `WARNING`, `total` zostaje; akcja: `success=true` z taskId. `settle.invariants.test.ts` | green (red na base_sha) |
 | I9 | `isError` z realnego serwera MCP nie zwalnia rezerwacji | real-runtime | prawdziwy `sic-escrow-mcp` po stdio: `isError` -> `total` 1 USDC, po restarcie 1. `real-runtime.invariants.test.ts` | green (red na base_sha) |
 | I10 | Negatywna kontrola: buggy fake lamie asercje I1 | unit | regula `release` na `isError` daje predykat I1 = false, regula z kodu = true. `spend.invariants.test.ts` | green (red na base_sha) |
+| I11 | Po crashu holdera lock jest przejmowany od razu i usuwany | unit | martwy pid w locku (swiezy mtime) -> `reserve` przechodzi bez czekania na 30 s starosc, plik locka znika. `spend.invariants.test.ts` | green (red na base_sha) |
+| I12 | Zywy holder blokuje rezerwacje do zwolnienia locka | unit | lock z zywym pidem -> `reserve` czeka; po usunieciu locka konczy i nie zostawia pliku. `spend.invariants.test.ts` | green |
 
 ## Negatywne kontrole
 
@@ -41,6 +43,8 @@ asercja inwariantu na nim failuje. Mutant, ktory nadal przechodzi, znaczy, ze in
 | N7 | I7 | pominiecie capa per-task | `spend.invariants.test.ts` |
 | N8 | I8 | settle rzuca zamiast ostrzegac | `spend.invariants.test.ts` |
 | N9 | I9 | regula `release` na realnym `isError` z serwera | `real-runtime.invariants.test.ts` |
+| N10 | I11 | lock, ktory nie jest konsumowany, zostaje | `spend.invariants.test.ts` (N10) |
+| N11 | I12 | rezerwacja bez sprawdzania locka nie czeka | `spend.invariants.test.ts` (N11) |
 
 ## Reconcile unknown
 
@@ -66,6 +70,9 @@ Sciezka operatora (reczna, audytowana):
 - Inwariant bez testu nie istnieje. `green` bez uruchomienia = klamstwo.
 
 ## Uwagi
+- I11/I12 domykaja stale-lock recovery race (review-0017:64-65): martwy pid = natychmiastowe przejecie
+  przez atomowy `rename` + weryfikacja ownera, timeout (35 s) > starosc locka (30 s), zeby recovery
+  nie bylo martwa galezia. Wersja miedzyprocesowa (2 realne procesy + zabity holder): `test/lock.test.ts`.
 - I1/I8/I9/I10 byly `red` na `base_sha` f1fefb2 (dowod w `work/handoffs/0021-qc-elizaos-invariants.md`).
 - Fix S1: `isError` = `unknown()` (kwota zostaje w limicie); `release()` tylko przy jawnym dry-runie.
 - Fix S3: blad zapisu ledgera po udanej tx dopisuje ostrzezenie do wyniku, nie rzuca.

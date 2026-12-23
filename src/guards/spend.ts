@@ -1,4 +1,15 @@
-import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, statSync, unlinkSync, writeSync } from "node:fs";
+import {
+  closeSync,
+  existsSync,
+  fsyncSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  statSync,
+  unlinkSync,
+  writeSync,
+} from "node:fs";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { formatUsdc, totalSpendCapBaseUnits } from "./limits.js";
@@ -9,11 +20,26 @@ const LEDGER_KINDS = new Set(["reserve", "settle", "unknown", "release"]);
 
 type LedgerState = { settled: bigint; held: Map<string, bigint> };
 
-/** How long a spend waits for the cross-process ledger lock before refusing. */
-const LOCK_TIMEOUT_MS = 10_000;
-/** A lock older than this belonged to a crashed process and is broken. */
+/**
+ * A lock older than this belonged to a crashed process and is broken. A dead
+ * holder (pid gone) is detected at once; the age is the fallback for a lock
+ * file that cannot be read or whose pid was reused.
+ */
 const LOCK_STALE_MS = 30_000;
+/**
+ * Wait deadline, kept above LOCK_STALE_MS: with a shorter timeout a waiter
+ * would refuse before the stale lock it is waiting for could ever be broken
+ * (review-0017: the 10 s timeout vs the 30 s staleness was a dead branch).
+ */
+const LOCK_TIMEOUT_MS = LOCK_STALE_MS + 5_000;
 const LOCK_RETRY_MS = 10;
+
+/**
+ * Who holds the ledger lock. The token is verified again on release, so a
+ * process that lost the lock (taken over as stale) never deletes the new
+ * holder's file. A legacy lock (one pid line) is read as pid + mtime.
+ */
+type LockOwner = { pid: number; token: string; ts: number };
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -240,45 +266,129 @@ export class SpendTracker {
   }
 }
 
+/** Reads the lock holder; undefined when the file is gone or not written yet. */
+function readLockOwner(lockPath: string): LockOwner | undefined {
+  let text: string;
+  try {
+    text = readFileSync(lockPath, "utf8");
+  } catch {
+    return undefined;
+  }
+  try {
+    const parsed = JSON.parse(text) as Partial<LockOwner>;
+    if (typeof parsed.pid === "number" && typeof parsed.token === "string" && typeof parsed.ts === "number") {
+      return { pid: parsed.pid, token: parsed.token, ts: parsed.ts };
+    }
+  } catch {
+    // A legacy lock is just the holder's pid on one line.
+  }
+  const legacy = /^\s*(\d+)\s*$/.exec(text);
+  if (legacy) {
+    let mtime = Date.now();
+    try {
+      mtime = statSync(lockPath).mtimeMs;
+    } catch {
+      // released meanwhile: the mtime does not matter
+    }
+    return { pid: Number(legacy[1]), token: `legacy-${legacy[1]}`, ts: mtime };
+  }
+  return undefined;
+}
+
+/** True when a process with this pid exists (signal 0 probes without killing). */
+function processAlive(pid: number): boolean {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    // EPERM: the process exists but belongs to another user.
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+/**
+ * Takes a stale lock away atomically: rename() succeeds for exactly one
+ * contender, so two processes can never both break the same lock and enter the
+ * critical section together (the old unlink-then-create race, review-0017).
+ * The renamed file is verified against the owner that was judged stale; a lock
+ * that was replaced meanwhile is put back instead of deleted.
+ */
+function breakStaleLock(lockPath: string, expected: LockOwner | undefined): boolean {
+  const tombstone = `${lockPath}.${process.pid}.${randomUUID()}.stale`;
+  try {
+    renameSync(lockPath, tombstone);
+  } catch {
+    return false; // released or broken by another contender first
+  }
+  const moved = readLockOwner(tombstone);
+  if (expected?.token !== moved?.token) {
+    // A fresh lock was renamed by mistake: restore it (best effort).
+    try {
+      renameSync(tombstone, lockPath);
+    } catch {
+      // a newer lock appeared: leave the tombstone rather than delete a live lock
+    }
+    return false;
+  }
+  try {
+    unlinkSync(tombstone);
+  } catch {
+    // already gone
+  }
+  return true;
+}
+
+/** Removes the lock only while we still own it; a taken-over lock is left alone. */
+function releaseFileLock(lockPath: string, token: string): void {
+  if (readLockOwner(lockPath)?.token !== token) return;
+  try {
+    unlinkSync(lockPath);
+  } catch {
+    // already released
+  }
+}
+
 async function acquireFileLock(lockPath: string): Promise<() => void> {
   const started = Date.now();
+  const owner: LockOwner = { pid: process.pid, token: randomUUID(), ts: Date.now() };
   for (;;) {
     try {
       const fd = openSync(lockPath, "wx");
       try {
-        writeSync(fd, `${process.pid}\n`);
+        writeSync(fd, `${JSON.stringify(owner)}\n`);
+        fsyncSync(fd);
       } finally {
         closeSync(fd);
       }
-      return () => {
-        try {
-          unlinkSync(lockPath);
-        } catch {
-          // already released
-        }
-      };
+      return () => releaseFileLock(lockPath, owner.token);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") {
         throw new Error(`Refusing to spend: the spend ledger lock ${lockPath} could not be created (${errorMessage(error)}).`);
       }
-      let stale = false;
-      try {
-        stale = Date.now() - statSync(lockPath).mtimeMs > LOCK_STALE_MS;
-      } catch {
-        // released between the open and the stat
-      }
-      if (stale) {
-        try {
-          unlinkSync(lockPath);
-        } catch {
-          // another process broke it first
-        }
-        continue;
-      }
-      if (Date.now() - started > LOCK_TIMEOUT_MS) {
-        throw new Error(`Refusing to spend: timed out after ${LOCK_TIMEOUT_MS} ms waiting for the spend ledger lock ${lockPath}.`);
-      }
-      await delay(LOCK_RETRY_MS);
     }
+    const holder = readLockOwner(lockPath);
+    let holderAge: number;
+    if (holder) {
+      holderAge = Date.now() - holder.ts;
+    } else {
+      try {
+        holderAge = Date.now() - statSync(lockPath).mtimeMs; // unreadable: fall back to the file age
+      } catch {
+        holderAge = Number.POSITIVE_INFINITY; // released between the open and the read
+      }
+    }
+    const holderGone = holder !== undefined && !processAlive(holder.pid);
+    if (holderGone || holderAge > LOCK_STALE_MS) {
+      if (breakStaleLock(lockPath, holder)) continue;
+    }
+    if (Date.now() - started > LOCK_TIMEOUT_MS) {
+      const held = holder ? ` It was held by pid ${holder.pid} for ${Math.round(holderAge / 1000)} s.` : "";
+      throw new Error(
+        `Refusing to spend: timed out after ${LOCK_TIMEOUT_MS} ms waiting for the spend ledger lock ${lockPath}.${held} ` +
+          "If the holder is stuck, stop it or remove the lock file.",
+      );
+    }
+    await delay(LOCK_RETRY_MS);
   }
 }
