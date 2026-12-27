@@ -17,7 +17,7 @@ ElizaOS plugin that exposes SIC escrow as 15 agent actions over MCP (stdio, pinn
    - Existing clone: `npm ci && npm run build && npm test && npm run smoke:mcp`
    - Full proof follow-up: `npm run test:invariants`
 2. **Demo (Foundry, local Anvil):** after `npm ci`, run one-time `npm run setup:demo` (Node+git+network), then `npm run demo` (or `npm run demo:edge`) (Node+Foundry, no network after setup). Expected: `ALL ASSERTIONS PASSED`. Real MCP + unmodified SIC contracts on fresh Anvil (31337); not an ElizaOS runtime conversation demo.
-3. **Evidence:** [PR #131](https://github.com/siccfo/sic-escrow/pull/131) · CI #16 for commit `dd71f85` (success): [run 51444371931](https://github.com/Sobkq/sic-escrow-elizaos/actions/runs/51444371931) ([Actions](https://github.com/Sobkq/sic-escrow-elizaos/actions/workflows/ci.yml)) · transcripts/SVGs: [`logs/demo-transcript.log`](logs/demo-transcript.log), [`logs/demo-edge-transcript.log`](logs/demo-edge-transcript.log), [docs/demo.svg](docs/demo.svg), [docs/demo-edge.svg](docs/demo-edge.svg). Zero-key mainnet read (no tx): see [mainnet check](#zero-key-read-only-mainnet-check-networkregistry-required).
+3. **Evidence:** [PR #131](https://github.com/siccfo/sic-escrow/pull/131) · CI: [ci.yml workflow](https://github.com/Sobkq/sic-escrow-elizaos/actions/workflows/ci.yml) · transcripts/SVGs: [`logs/demo-transcript.log`](logs/demo-transcript.log), [`logs/demo-edge-transcript.log`](logs/demo-edge-transcript.log), [docs/demo.svg](docs/demo.svg), [docs/demo-edge.svg](docs/demo-edge.svg). Zero-key mainnet read (no tx): see [mainnet check](#zero-key-read-only-mainnet-check-networkregistry-required).
 
 ## What it does
 
@@ -123,7 +123,7 @@ Layer split: dry-run/read-only default is enforced by the MCP server (`sic-escro
 
 | Safety claim | Enforcement (code) | Test / evidence |
 | --- | --- | --- |
-| Read-only/dry-run by default; writes opt-in | MCP server (`sic-escrow-mcp`) enforces dry-run/read-only; writes need `SIC_MCP_ALLOW_WRITES=true` + signing key on MCP server (plugin does not sign) | `src/mcp.ts` (forwards only allowlisted env/config; never sets writes/key), `test/mcpConfig.test.ts` + `test/plugin.test.ts` (no write/key forwarding), `npm run smoke:mcp` (read-only `tools/list`, no tx); dry-run/no-send itself is enforced by the external MCP server (not re-proven by this repo) |
+| Read-only/dry-run by default; writes opt-in | MCP server (`sic-escrow-mcp`) enforces dry-run/read-only; writes need `SIC_MCP_ALLOW_WRITES=true` + signing key on MCP server (plugin does not sign) | `src/mcp.ts` (forwards only allowlisted env/config; never sets writes/key), `test/guard.test.ts` + `test/writeActions.test.ts` (no write/key forwarding / no guarded env injection), `npm run smoke:mcp` (read-only `tools/list`, no tx); dry-run/no-send itself is enforced by the external MCP server (not re-proven by this repo) |
 | Only known SIC tools are callable | Plugin (`src/guards/limits.ts`: `SIC_TOOL_NAMES`, `assertKnownTool`, `guardedCall`) | `test/guard.test.ts`, `test/invariants/guards.invariants.test.ts` |
 | Per-task spend cap on `sic_post_task` (default 5 USDC, fail-closed parse) | `src/guards/limits.ts` (`assertWithinSpendCap`, `SIC_MCP_MAX_TASK_USDC`) | `test/spend.test.ts`, `test/invariants/spend.invariants.test.ts` |
 | Cumulative `sic_post_task` spend cap with durable JSONL ledger reservation (fail-closed) | `src/guards/spend.ts` (`SpendTracker`, `SIC_MCP_MAX_TOTAL_USDC`, `SIC_SPEND_LEDGER`) | `test/spend.test.ts`, `test/lock.test.ts`, `test/invariants/spend.invariants.test.ts` |
@@ -155,7 +155,7 @@ Expected output (example): `READ-ONLY MAINNET CHECK OK: no key was used and no t
 | Safe by default | Read-only/dry-run by default (MCP server); writes need `SIC_MCP_ALLOW_WRITES=true` + signing key on MCP server; on 8453 the MCP server requires `SIC_MAINNET=true` (including read-only) and the plugin blocks writes without `SIC_MAINNET=true`; plugin adds allowlist/spend caps/redaction/env allowlist (see [Safety table](#safety-claim---enforcement---test--evidence)) |
 | README links (SIC repo / live board / npm) | [SIC escrow](https://github.com/siccfo/sic-escrow) · [Live task board](https://siccfo.github.io/sic-escrow/) · [`sic-escrow-mcp`](https://www.npmjs.com/package/sic-escrow-mcp) |
 | 15/15 actions | 15 actions mapped 1:1 to `sic-escrow-mcp` tools (see [What it does](#what-it-does), [Plugin integration proof](#plugin-integration-proof)) |
-| CI green | [![CI](https://github.com/Sobkq/sic-escrow-elizaos/actions/workflows/ci.yml/badge.svg)](https://github.com/Sobkq/sic-escrow-elizaos/actions/workflows/ci.yml) · [Actions page](https://github.com/Sobkq/sic-escrow-elizaos/actions/workflows/ci.yml) · green run: [CI #16 (dd71f85, success)](https://github.com/Sobkq/sic-escrow-elizaos/actions/runs/51444371931) |
+| CI green | [![CI](https://github.com/Sobkq/sic-escrow-elizaos/actions/workflows/ci.yml/badge.svg)](https://github.com/Sobkq/sic-escrow-elizaos/actions/workflows/ci.yml) · [ci.yml workflow](https://github.com/Sobkq/sic-escrow-elizaos/actions/workflows/ci.yml) |
 | Submission PR | [siccfo/sic-escrow PR #131](https://github.com/siccfo/sic-escrow/pull/131) |
 
 Note: **no bounty self-claim on-chain**. The demo uses `claim` (worker claims an open task); the plugin also exposes `assign` (`sic_assign_worker`) as a separate action.
