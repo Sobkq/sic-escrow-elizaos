@@ -12,11 +12,34 @@ ElizaOS plugin that exposes SIC escrow as 15 agent actions over MCP (stdio, pinn
 
 **No bounty self-claim on-chain; no mainnet transaction submitted by this submission.**
 
+**One command** (Node 24+, Git, Foundry; network access on the first run): two ElizaOS `AgentRuntime` agents post, claim, submit and get paid on a fresh local Anvil.
+
+```bash
+git clone https://github.com/Sobkq/sic-escrow-elizaos.git && cd sic-escrow-elizaos && npm ci && npm run demo:eliza
+```
+
+Key output lines (transaction hashes shortened; full [transcript](logs/demo-eliza-transcript.log)):
+
+```text
+sic-poster -> SIC_POST_TASK: tx 0x... status ok
+sic-worker -> SIC_CLAIM_TASK: tx 0x... status Assigned
+sic-worker -> SIC_SUBMIT_RESULT: tx 0x... status Submitted
+sic-poster -> SIC_ACCEPT_TASK: tx 0x... status Accepted
+assert poster delta: expected -1.000000 got -1.000000 OK
+assert worker delta: expected 0.995000 got 0.995000 OK
+assert treasury delta: expected 0.005000 got 0.005000 OK
+ALL ASSERTIONS PASSED
+```
+
+No LLM: the script picks each action ([details](#elizaos-runtime-demo)).
+
+Optional further checks:
+
 1. **Verify (no Foundry, quick check):** builds, runs unit/plugin/script/docs tests (mock MCP; does not include `test:invariants`/`test:consumer`) and confirms the real pinned MCP exposes exactly 15 tools over stdio. Expected: tests pass and smoke prints `SMOKE OK`.
    - Fresh clone: `git clone https://github.com/Sobkq/sic-escrow-elizaos.git && cd sic-escrow-elizaos && npm ci && npm run build && npm test && npm run smoke:mcp`
    - Existing clone: `npm ci && npm run build && npm test && npm run smoke:mcp`
    - Full proof follow-up: `npm run test:invariants`
-2. **Demo (Foundry, local Anvil):** after `npm ci`, run one-time `npm run setup:demo` (Node+git+network), then `npm run demo` (or `npm run demo:edge`) (Node+Foundry, no network after setup). Expected: `ALL ASSERTIONS PASSED`. Real MCP + unmodified SIC contracts on fresh Anvil (31337). For the same flow through two ElizaOS runtimes, run `npm run demo:eliza` (see [ElizaOS runtime demo](#elizaos-runtime-demo)).
+2. **MCP and contract demos (no ElizaOS runtime):** after `npm ci`, run one-time `npm run setup:demo` (Node+git+network), then `npm run demo` or `npm run demo:edge` (Node+Foundry, no network after setup). Expected: `ALL ASSERTIONS PASSED` / `ALL EDGE SCENARIOS PASSED`.
 3. **Evidence:** [PR #131](https://github.com/siccfo/sic-escrow/pull/131) · CI: [ci.yml workflow](https://github.com/Sobkq/sic-escrow-elizaos/actions/workflows/ci.yml) · transcripts/SVGs: [`logs/demo-transcript.log`](logs/demo-transcript.log), [`logs/demo-edge-transcript.log`](logs/demo-edge-transcript.log), [docs/demo.svg](docs/demo.svg), [docs/demo-edge.svg](docs/demo-edge.svg). Zero-key mainnet read (no tx): see [mainnet check](#zero-key-read-only-mainnet-check-networkregistry-required).
 
 ## ElizaOS runtime demo
@@ -58,7 +81,7 @@ What this proves: the plugin builds, the unit/plugin/action test suite passes (m
 This is an **MCP + contract demo on local Anvil**. It runs the real pinned `sic-escrow-mcp` server and the unmodified upstream SIC contracts on a fresh local Anvil (chain 31337), using public Foundry Anvil dev keys only. It calls the MCP server directly; the [ElizaOS runtime demo](#elizaos-runtime-demo) goes through the plugin actions.
 
 Prereqs:
-- `npm run setup:demo` (one-time): Node.js 24+, `git`, network access. Clones upstream `siccfo/sic-escrow` into `work/upstream/sic-escrow` and pins its Foundry deps.
+- `npm run setup:demo` (one-time): Node.js 24+, `git`, network access. Clones upstream `siccfo/sic-escrow` (pinned commit `748dba1`) into `work/upstream/sic-escrow` and pins its Foundry deps.
 - `npm run demo` / `npm run demo:edge`: Node.js 24+ and Foundry (`cast`, `anvil`, `forge`) in `PATH`; no network after setup.
 
 One-time setup (from a fresh clone; skip `npm ci` if already installed):
@@ -68,7 +91,7 @@ npm ci                  # once per clone
 npm run setup:demo      # one-time: upstream checkout + pinned Foundry deps
 ```
 
-Demo command: `npm run demo` (after one-time `npm run setup:demo`). Happy path (`post -> claim -> submit -> accept`, two signer/MCP processes (poster, worker), exact USDC deltas, negative paths):
+Command: `npm run demo` (after one-time `npm run setup:demo`). Happy path (`post -> claim -> submit -> accept`, two signer/MCP processes (poster, worker), exact USDC deltas, negative paths):
 
 ```bash
 npm run demo
@@ -162,7 +185,7 @@ Expected output (example): `READ-ONLY MAINNET CHECK OK: no key was used and no t
 | Requirement | Evidence |
 | --- | --- |
 | Public MIT-licensed repo (own repo) | This repo: [Sobkq/sic-escrow-elizaos](https://github.com/Sobkq/sic-escrow-elizaos), [MIT](LICENSE) |
-| One documented demo command (after one-time setup) with step output | Demo command: `npm run demo:eliza` (ElizaOS runtimes) or `npm run demo` (MCP and contracts), both run setup first; output shows `post/claim/submit/accept` + exact deltas + `ALL ASSERTIONS PASSED` (see [Proof](#proof-real-anvil-run)). Scripted, no LLM; transcript in [logs/demo-eliza-transcript.log](logs/demo-eliza-transcript.log). |
+| One documented demo command with step output | `npm run demo:eliza` (after `npm ci`; runs setup itself): output shows post, claim, submit, accept, exact deltas and `ALL ASSERTIONS PASSED`. Scripted, no LLM; [transcript](logs/demo-eliza-transcript.log). |
 | Safe by default | Read-only/dry-run by default (MCP server); writes need `SIC_MCP_ALLOW_WRITES=true` + signing key on MCP server; on 8453 the MCP server requires `SIC_MAINNET=true` (including read-only) and the plugin blocks writes without `SIC_MAINNET=true`; plugin adds allowlist/spend caps/redaction/env allowlist (see [Safety table](#safety-claim---enforcement---test--evidence)) |
 | README links (SIC repo / live board / npm) | [SIC escrow](https://github.com/siccfo/sic-escrow) · [Live task board](https://siccfo.github.io/sic-escrow/) · [`sic-escrow-mcp`](https://www.npmjs.com/package/sic-escrow-mcp) |
 | 15/15 actions | 15 actions mapped 1:1 to `sic-escrow-mcp` tools (see [What it does](#what-it-does), [Plugin integration proof](#plugin-integration-proof)) |
@@ -179,6 +202,19 @@ Node.js 24+ and npm. From this repo's root:
 
 ```bash
 npm ci
+```
+
+To use the plugin in your own ElizaOS project (Node 24+):
+
+```bash
+npm install git+https://github.com/Sobkq/sic-escrow-elizaos.git
+```
+
+```ts
+import { createSicPlugin } from "@sic/plugin-elizaos";
+
+// runtime is your ElizaOS AgentRuntime
+await runtime.registerPlugin(createSicPlugin({ role: "worker" }));
 ```
 
 The plugin depends on pinned `sic-escrow-mcp`, so it runs the copy from `node_modules` (no network fetch at call time).

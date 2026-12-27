@@ -12,6 +12,7 @@ import {
   FOUNDRY_DEP_REPOS,
   REPO_ROOT,
   UPSTREAM_REPO,
+  UPSTREAM_REV,
   UPSTREAM_ROOT,
   assertPinned,
   isInstalledDir,
@@ -165,6 +166,13 @@ if (existsSync(UPSTREAM_ROOT)) {
     rmSync(UPSTREAM_ROOT, { recursive: true, force: true });
     throw error;
   }
+}
+
+const upstreamHead = (await run("git", ["-C", UPSTREAM_ROOT, "rev-parse", "HEAD"], { timeoutMs: 30_000 })).stdout.trim();
+if (upstreamHead !== UPSTREAM_REV) {
+  console.log(`checking out pinned upstream commit ${UPSTREAM_REV}`);
+  await run("git", ["-C", UPSTREAM_ROOT, "fetch", "--depth", "1", "origin", UPSTREAM_REV], { timeoutMs: 600_000 });
+  await run("git", ["-C", UPSTREAM_ROOT, "checkout", "--detach", UPSTREAM_REV], { timeoutMs: 120_000 });
 }
 
 if (!existsSync(lockPath)) {
