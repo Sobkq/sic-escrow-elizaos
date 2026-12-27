@@ -15,7 +15,7 @@ npx tsx --test "test/invariants/*.test.ts"
 | ID | Warunek | Sonda | Expected | Status |
 |----|---------|-------|----------|--------|
 | I1 | `isError` po wywolaniu nie zwalnia rezerwacji (serwer mogl wyslac tx) | unit | 5 x 5 USDC z `isError` -> tylko 2 przechodza, `total` 10, po restarcie 10; **ledger: dwie linie `unknown`, zero `settle`/`release`**; linia `unknown` daje sie zrekoncyliowac na `release` (total 5, ledger czytelny); `isError` z `taskId` -> tekst niesie `reservation <id>, taskId`. `spend.invariants.test.ts` | green (red na base_sha) |
-| I2 | Dry-run to jedyny dowiedziony brak wysylki: rezerwacja wraca | unit | po dry-runie `total` 0, kolejny realny post przechodzi; `dryRun:true` + `isError` -> 0 (dry-run ma pierwszenstwo). `spend.invariants.test.ts` | green |
+| I2 | Dry-run to jedyny dowiedziony brak wysylki: rezerwacja wraca | unit | po czystym dry-runie `total` 0, kolejny realny post przechodzi; `dryRun:true` + `isError` -> rezerwacja zostaje (`total` 5, ledger `unknown`: `isError` ma pierwszenstwo). `spend.invariants.test.ts` | green |
 | I3 | Wyjatek transportowy po wywolaniu nie zwalnia rezerwacji | unit | `total` 5 po bledzie, retry ponad cap odrzucony. `spend.invariants.test.ts` | green |
 | I4 | Rezerwacja bez wyniku przezywa crash procesu | unit | nowy tracker na ledgerze widzi 5. `spend.invariants.test.ts` | green |
 | I5 | Wspolbieznosc (TOCTOU): dwa trackery na jednym ledgerze | unit | 6 x 5 USDC na cap 10 -> 2 przechodza, `total` 10. `spend.invariants.test.ts` | green |
@@ -108,10 +108,12 @@ Sciezka operatora (reczna, audytowana):
 Niskie uwagi, ktorych nie naprawiamy teraz - z powodem, nie po cichu:
 
 - **Recykling PID** (`processAlive`): zywy, ale pod innym procesem pid jest nadal "zywy", wiec czekamy
-  do timeoutu (35 s) i fail-closed z komunikatem ("stop it or remove the lock file"). To swiadomy
+  do timeoutu (`SIC_LOCK_TIMEOUT_MS`, domyslnie 35 s) i fail-closed z komunikatem (zywy holder: "stop it: the lock is
+  taken over automatically as soon as the process is gone"; nieczytelny lock: "remove the lock file" dopiero po
+  udowodnieniu, ze nikt go nie trzyma). To swiadomy
   trade-off: wiek nigdy nie przejmuje locka zywemu holderowi (I13).
 - **Zombie / inna przestrzen pid** (POSIX): zombie odpowiada na `kill(pid,0)` -> falszywy "zywy"
-  (35 s czekania); proces z innego namespace -> falszywy "martwy" -> przejecie. Wystepuje tylko przy
+  (timeout 35 s czekania); proces z innego namespace -> falszywy "martwy" -> przejecie. Wystepuje tylko przy
   wspolnym ledgerze miedzy namespace'ami; Node nie ma przenosnego API na pelniejszy test zywotnosci.
 - **Okno pustego locka**: A tworzy pusty lock (`open wx`) i wisi > 30 s przed zapisem ownera, B
   przejmuje przez fallback mtime, A wznawia - dwie sekcje. Mikroskopijne okno; fallback jest potrzebny,
@@ -136,8 +138,8 @@ Niskie uwagi, ktorych nie naprawiamy teraz - z powodem, nie po cichu:
 ## Uwagi
 
 - I11/I12 domykaja stale-lock recovery race (review-0017:64-65): martwy pid = natychmiastowe przejecie
-  przez atomowy `rename` + weryfikacja ownera, timeout (35 s) > starosc locka (30 s), zeby recovery
-  nie bylo martwa galezia. Wersja miedzyprocesowa (2 realne procesy + zabity holder): `test/lock.test.ts`.
+  przez atomowy `rename` + weryfikacja ownera; oczekiwanie na zywego/nieczytelnego holdera ogranicza
+  timeout (`SIC_LOCK_TIMEOUT_MS`, domyslnie 35 s), zeby recovery nie bylo martwa galezia. Wersja miedzyprocesowa (2 realne procesy + zabity holder): `test/lock.test.ts`.
 - I13-I16 domykaja review 0025: zywy holder nie jest przejmowany po wieku (tylko martwy pid albo
   nieczytelny lock z fallbackiem mtime), restore po rename uzywa `link` (nigdy nie nadpisuje),
   release najpierw rename'uje lock i weryfikuje token na prywatnej nazwie (bez TOCTOU), legacy lock ma test.

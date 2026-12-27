@@ -10,7 +10,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import type { McpToolCaller } from "../src/mcp.js";
-import { DEFAULT_MCP_TIMEOUT_MS, mcpTimeoutMs, SIC_MCP_PACKAGE, sicMcpEntry, sicMcpServerParams } from "../src/mcp.js";
+import { DEFAULT_MCP_TIMEOUT_MS, MAX_TIMER_MS, mcpChildEnv, mcpTimeoutMs, SIC_MCP_PACKAGE, sicMcpEntry, sicMcpServerParams } from "../src/mcp.js";
 import {
   BASE_MAINNET_CHAIN_ID,
   DEFAULT_MAX_TASK_USDC,
@@ -28,7 +28,9 @@ import {
 } from "../src/guards.js";
 import { sicSettingsFromRuntime } from "../src/service.js";
 import { createSicPlugin, type SicPluginRole } from "../src/plugin.js";
+import { DEFAULT_LOCK_TIMEOUT_MS, lockTimeoutMs } from "../src/guards/spend.js";
 import { mainnetCallerOptions } from "../scripts/mainnet-check.js";
+import { expectRevert } from "../scripts/agent-harness.js";
 import { transcriptToSvg } from "../scripts/render-svg.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -157,6 +159,12 @@ const CLAIMS: Record<string, Claim> = {
     assert.equal(mcpTimeoutMs({}), 60_000);
     assert.equal(mcpTimeoutMs({ SIC_MCP_TIMEOUT_MS: "not-a-number" }), 60_000);
     assert.equal(mcpTimeoutMs({ SIC_MCP_TIMEOUT_MS: "1500" }), 1500);
+    // The boundary is behaviour, not prose: the last delay setTimeout can
+    // represent is accepted. A value above the Node timer limit would fire
+    // after 1 ms and disable the timeout, so it falls back to the safe default
+    // instead of being passed to setTimeout.
+    assert.equal(mcpTimeoutMs({ SIC_MCP_TIMEOUT_MS: String(MAX_TIMER_MS) }), MAX_TIMER_MS);
+    assert.equal(mcpTimeoutMs({ SIC_MCP_TIMEOUT_MS: String(MAX_TIMER_MS + 1) }), 60_000);
   }),
   "rpc-timeout-15s": check(async () => {
     assert.equal(DEFAULT_RPC_TIMEOUT_MS, 15_000);
@@ -172,6 +180,12 @@ const CLAIMS: Record<string, Claim> = {
     const fetchImpl = (async () => new Response(JSON.stringify({ result: "0x2105" }), { status: 200 })) as unknown as typeof fetch;
     assert.equal(await rpcChainId("https://rpc.example", fetchImpl, Number.POSITIVE_INFINITY), 8453);
     assert.equal(await rpcChainId("https://rpc.example", fetchImpl, Number.NaN), 8453);
+  }),
+  "lock-timeout-35s": check(() => {
+    assert.equal(DEFAULT_LOCK_TIMEOUT_MS, 35_000);
+    assert.equal(lockTimeoutMs({}), 35_000);
+    for (const raw of ["not-a-number", "0", "-5"]) assert.equal(lockTimeoutMs({ SIC_LOCK_TIMEOUT_MS: raw }), 35_000, raw);
+    assert.equal(lockTimeoutMs({ SIC_LOCK_TIMEOUT_MS: "2500" }), 2_500);
   }),
   "node-floor-24": check(() => assert.equal(PACKAGE_JSON.engines?.node, ">=24")),
   "private-key-not-from-settings": check(() => {
@@ -198,9 +212,15 @@ const CLAIMS: Record<string, Claim> = {
     // `sicMcpServerParams` defaults command to process.execPath: flags built
     // for npx (-y, package) must never be handed to node.
     const params = sicMcpServerParams(mainnetCallerOptions({ SIC_RPC_URL: "http://127.0.0.1:8545" }));
-    assert.equal(params.command, "npx");
+    const expectedNpx = process.platform === "win32" ? "npx.cmd" : "npx";
+    assert.equal(params.command, expectedNpx);
     assert.notEqual(params.command, process.execPath);
     assert.deepEqual(params.args, ["-y", `sic-escrow-mcp@${PACKAGE_JSON.dependencies?.["sic-escrow-mcp"]}`]);
+    // The documented command must carry the pin too: a bare package name in
+    // docs/usage.md would install whatever latest is at the time.
+    const shown = [...(DOCS.get("docs/usage.md") ?? "").matchAll(/\bnpx\s+-y\s+([^\s`]+)/g)].map((match) => match[1]);
+    assert.ok(shown.length > 0, "docs/usage.md must show the mainnet npx command");
+    for (const command of shown) assert.equal(command, `sic-escrow-mcp@${PACKAGE_JSON.dependencies?.["sic-escrow-mcp"]}`);
   }),
 
   // action counts
@@ -284,6 +304,25 @@ const CLAIMS: Record<string, Claim> = {
     assert.match(out, /https:\/\/rpc\.example\/\[redacted\]/);
     assert.ok(!out.includes("supersecrettoken"), out);
   }),
+  "proxy-env-forwarded": check(() => {
+    // A proxy is how a locked-down network reaches the RPC, so the child gets
+    // it - but never NODE_TLS_REJECT_UNAUTHORIZED, and a proxy URL is redacted
+    // like any endpoint (a proxy password is a secret).
+    const child = mcpChildEnv({
+      HTTP_PROXY: "http://proxy.example:3128",
+      HTTPS_PROXY: "http://proxy.example:3128",
+      NO_PROXY: "localhost",
+      NODE_EXTRA_CA_CERTS: "ca.pem",
+      NODE_TLS_REJECT_UNAUTHORIZED: "0",
+    });
+    assert.equal(child.HTTP_PROXY, "http://proxy.example:3128");
+    assert.equal(child.HTTPS_PROXY, "http://proxy.example:3128");
+    assert.equal(child.NO_PROXY, "localhost");
+    assert.equal(child.NODE_EXTRA_CA_CERTS, "ca.pem");
+    assert.equal(child.NODE_TLS_REJECT_UNAUTHORIZED, undefined, "disabling TLS verification is never forwarded");
+    const proxy = "http://user:pass@proxy.example:8080/path?token=x";
+    assert.equal(redactEnvValues(`via ${proxy}`, { HTTPS_PROXY: proxy }), "via http://proxy.example:8080/[redacted]");
+  }),
   "redact-short-whole-token": check(() => {
     assert.equal(redactEnvValues("key abc but abcdef stays", { GITHUB_TOKEN: "abc" }), "key [redacted] but abcdef stays");
   }),
@@ -325,6 +364,40 @@ const CLAIMS: Record<string, Claim> = {
     }
     // A step that names a missing script is still a broken claim.
     assert.ok(PACKAGE_JSON.scripts?.["test:invariants"], "package.json must define test:invariants");
+  }),
+  "demo-transcript-format": check(() => {
+    // A committed transcript is a passing run of the *current* harness, so a
+    // stale artifact cannot survive: every negative line must be exactly what
+    // expectRevert logs today, and only a passing run is published. The old
+    // "(MCP exposes no reason; contract cause: ...)" format fails here.
+    const negativeLine = (label: string, fn: string, reason: string): string => {
+      const lines: string[] = [];
+      expectRevert(
+        { lines, failures: [], okOutcome: "", log: (line) => lines.push(line), flush: () => {} },
+        label,
+        { text: `The contract function "${fn}" reverted.`, isError: true, json: null },
+        fn,
+        reason,
+        reason,
+      );
+      return lines[0];
+    };
+    for (const { transcript, outcome } of [
+      { transcript: "logs/demo-transcript.log", outcome: "ALL ASSERTIONS PASSED" },
+      { transcript: "logs/demo-edge-transcript.log", outcome: "ALL EDGE SCENARIOS PASSED" },
+    ]) {
+      const lines = readFileSync(path.join(ROOT, transcript), "utf8").split(/\r?\n/);
+      while (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
+      assert.equal(lines[lines.length - 1], `outcome: ${outcome}`, `${transcript}: only a passing run is published`);
+      for (const line of lines) {
+        if (line.startsWith("assert ")) assert.ok(line.endsWith(" OK"), `${transcript}: failed assertion in a committed transcript: ${line}`);
+        if (!line.startsWith("negative ")) continue;
+        const match = /^negative (.+): reverted in (\w+) with (\S+)$/.exec(line);
+        assert.ok(match, `${transcript}: negative line is not in the current harness format: ${line}`);
+        assert.match(match[3], /^[A-Za-z_][A-Za-z0-9_]*(\(\d+\))?$/, `${transcript}: revert reason ${match[3]}`);
+        assert.equal(line, negativeLine(match[1], match[2], match[3]), `${transcript}: regenerate it with npm run demo / demo:edge`);
+      }
+    }
   }),
   "demo-svg-fresh": check(() => {
     // The SVGs are rendered from the committed transcripts, so freshness is

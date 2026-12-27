@@ -24,9 +24,11 @@ SIC_USDC_ADDRESS=0x5FbDB2315678afecb367f032d93F642f64180aa3               # fres
 
 <!-- claim: documented-addresses-well-formed -->
 
-The same names - except `SIC_PRIVATE_KEY`, which the plugin never reads from character settings - can be set in the ElizaOS character settings<!-- claim: private-key-not-from-settings -->; character `SIC_*` settings are merged over `process.env` (explicit plugin options win over both) and only `SIC_*` plus a small system allowlist is forwarded to the MCP child process.
+Only a safe subset can be set in ElizaOS character settings: `SIC_RPC_URL`, `SIC_ESCROW_ADDRESS`, `SIC_USDC_ADDRESS`. Security controls (`SIC_MCP_ALLOW_WRITES`, `SIC_MAINNET`, limits, ledger, timeouts, command/args) and `SIC_PRIVATE_KEY` are never read from character settings.<!-- claim: private-key-not-from-settings --> Precedence for overlapping keys is explicit: plugin options > character settings (allowlisted keys only) > `process.env`.
 
-Chain 8453 (Base mainnet) additionally requires `SIC_MAINNET=true`.<!-- claim: mainnet-chain-id-8453 -->
+The MCP child process receives a separate, explicit env allowlist - not a `SIC_*` prefix passthrough. It gets only the named SIC config vars from `SIC_CHILD_ENV` (`src/mcp.ts`) plus a small system/proxy allowlist (`CHILD_ENV_ALLOWLIST`: process/runtime basics such as `PATH`, `HOME`/`USERPROFILE`, `TEMP`/`TMP`, plus `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY` and the CA overrides `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`, `SSL_CERT_DIR`). `NODE_TLS_REJECT_UNAUTHORIZED` is never forwarded, and a proxy URL is redacted like an endpoint URL (a proxy password is a secret).<!-- claim: proxy-env-forwarded -->
+
+Chain 8453 (Base mainnet): the MCP server requires `SIC_MAINNET=true` (including read-only calls). The plugin additionally gates write tools on 8453 and blocks them unless `SIC_MAINNET=true` is set.<!-- claim: mainnet-chain-id-8453 -->
 
 ## Use from an agent
 
@@ -74,11 +76,15 @@ const workerPlugin = createSicPlugin({ role: "worker" });
 
 ## Call timeout
 
-Every MCP call has a timeout: 60 s by default, overridable with `SIC_MCP_TIMEOUT_MS` (milliseconds, must be a positive number; unset or invalid values fall back to 60 s).<!-- claim: mcp-timeout-60s --> A lost MCP reply fails the action with a timeout error instead of hanging the agent.
+Every MCP call has a timeout: 60 s by default, overridable with `SIC_MCP_TIMEOUT_MS` (milliseconds, must be a positive number; unset or invalid values fall back to 60 s).<!-- claim: mcp-timeout-60s --> A value above the Node timer limit (`2147483647` ms) falls back to the safe default instead of silently disabling the timeout (`setTimeout` would fire after 1 ms). A lost MCP reply fails the action with a timeout error instead of hanging the agent.
 
-## Read-only Base mainnet check
+## Spend ledger lock
 
-`npm run mainnet:check` inspects the live deployment with **no key at all**: the script refuses to run when `SIC_PRIVATE_KEY` or `SIC_MCP_ALLOW_WRITES` is set, calls only read tools (`sic_config`, `sic_list_tasks`, `sic_read_task`) and sends no transaction. It launches the pinned server through `npx` (`npx -y sic-escrow-mcp`), never `node` with npx flags.<!-- claim: mainnet-check-npx -->
+With `SIC_SPEND_LEDGER` set, concurrent writers serialize on `<ledger>.lock`; the wait is bounded by `SIC_LOCK_TIMEOUT_MS` (milliseconds, default 35 s; unset or invalid values keep the default) and fails closed with the holder's pid when it expires - a live holder is never broken by age.<!-- claim: lock-timeout-35s --> The ledger itself is described in [security.md](security.md).
+
+## Read-only Base mainnet check (zero-key, no tx)
+
+`npm run mainnet:check` inspects the live deployment with **no key at all** and sends **no transaction**: the script refuses to run when `SIC_PRIVATE_KEY` or `SIC_MCP_ALLOW_WRITES` is set, and calls only read tools (`sic_config`, `sic_list_tasks`, `sic_read_task`). It is network/registry-required (not for offline review): it needs a Base RPC endpoint and launches the pinned server through `npx` (`npx -y sic-escrow-mcp@0.1.0`, the version pinned in `package.json`); the command must be `npx` because the `-y`/package flags belong to `npx` (`node -y <pkg>` would not run the server).<!-- claim: mainnet-check-npx -->
 
 ```bash
 SIC_RPC_URL=https://mainnet.base.org \
@@ -107,4 +113,4 @@ READ-ONLY MAINNET CHECK OK: no key was used and no transaction was sent.
 
 <!-- claim: mainnet-check-output -->
 
-`SIC_MAINNET=true` is set only for the read-only child process (the MCP server requires the opt-in even to read chain 8453); it is a flag, not a key. A real mainnet round trip (a write) is not part of this check and needs an explicit user decision.
+`SIC_MAINNET=true` is set only for the read-only child process because the MCP server requires the opt-in on chain 8453 even for read-only calls; it is a flag, not a key. (Separately, the plugin gates write tools on 8453 behind `SIC_MAINNET=true`.) A real mainnet round trip (a write) is not part of this check and needs an explicit user decision.

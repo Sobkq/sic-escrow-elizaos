@@ -38,20 +38,35 @@ export const MAX_TIMER_MS = 2 ** 31 - 1;
 
 /**
  * Timeout for one MCP call in ms. `SIC_MCP_TIMEOUT_MS` must be a positive
- * number; unset, empty or invalid values fall back to the 60 s default (a
- * timeout is a safety net, so a typo must not disable it). A value above
- * MAX_TIMER_MS is refused with an error instead: it would disable the timer.
+ * number; unset, empty, invalid or oversized values fall back to the 60 s
+ * default (a timeout is a safety net, so a typo must not disable it). The
+ * oversized case matches `rpcTimeoutMs`: a value above MAX_TIMER_MS would fire
+ * after 1 ms instead of waiting, so it is clamped to the safe default, never
+ * passed to setTimeout and never turned into a startup error.
+ *
+ * On Windows env names are case-insensitive: `sic_mcp_timeout_ms` is read as
+ * `SIC_MCP_TIMEOUT_MS`, the same way the guards and `mcpChildEnv` see it.
  */
-export function mcpTimeoutMs(env: Record<string, string | undefined> = process.env): number {
-  const raw = env.SIC_MCP_TIMEOUT_MS?.trim();
+export function mcpTimeoutMs(
+  env: Record<string, string | undefined> = process.env,
+  platform: NodeJS.Platform = process.platform,
+): number {
+  const read = (key: string): string | undefined => {
+    const direct = env[key]?.trim();
+    if (direct) return direct;
+    if (platform !== "win32") return undefined;
+    for (const [name, value] of Object.entries(env)) {
+      if (name.toUpperCase() === key) {
+        const trimmed = value?.trim();
+        if (trimmed) return trimmed;
+      }
+    }
+    return undefined;
+  };
+  const raw = read("SIC_MCP_TIMEOUT_MS");
   if (!raw) return DEFAULT_MCP_TIMEOUT_MS;
   const parsed = Number(raw);
-  if (!Number.isFinite(parsed) || parsed <= 0) return DEFAULT_MCP_TIMEOUT_MS;
-  if (parsed > MAX_TIMER_MS) {
-    throw new Error(
-      `SIC_MCP_TIMEOUT_MS=${raw} is too large: the maximum is ${MAX_TIMER_MS} ms (2^31-1); setTimeout would fire after 1 ms and disable the timeout.`,
-    );
-  }
+  if (!Number.isFinite(parsed) || parsed <= 0 || parsed > MAX_TIMER_MS) return DEFAULT_MCP_TIMEOUT_MS;
   return parsed;
 }
 
@@ -192,22 +207,63 @@ export const SIC_CHILD_ENV: ReadonlySet<string> = new Set([
   "SIC_USDC_ADDRESS",
 ]);
 
-/** Only allowed env reaches the MCP child: the explicit SIC_* list plus the system/proxy allowlist. */
-export function mcpChildEnv(env: Record<string, string | undefined>): Record<string, string> {
+/**
+ * Only allowed env reaches the MCP child: the explicit SIC_* list plus the
+ * system/proxy allowlist. On Windows env names are case-insensitive: a
+ * `sic_rpc_url` set by the user is read by the guards (which access
+ * `env.SIC_RPC_URL`) but would be dropped by an exact-name match. There the
+ * name is matched case-insensitively and forwarded under its canonical
+ * uppercase spelling, so the child sees exactly what the guards saw. On POSIX
+ * names are case-sensitive and the spelling is preserved. `platform` is a
+ * parameter only so both behaviours are testable from one OS.
+ */
+export function mcpChildEnv(
+  env: Record<string, string | undefined>,
+  platform: NodeJS.Platform = process.platform,
+): Record<string, string> {
+  const caseInsensitive = platform === "win32";
   const out: Record<string, string> = {};
   for (const [name, value] of Object.entries(env)) {
-    if (value === undefined) continue;
-    if (SIC_CHILD_ENV.has(name) || CHILD_ENV_ALLOWLIST.has(name.toUpperCase())) out[name] = value;
+    if (typeof value !== "string") continue;
+    const trimmed = value.trim();
+    if (trimmed === "") continue;
+    const upper = name.toUpperCase();
+    if (caseInsensitive && SIC_CHILD_ENV.has(upper)) {
+      if (out[upper] === undefined) out[upper] = trimmed;
+    } else if (SIC_CHILD_ENV.has(name)) {
+      if (out[name] === undefined) out[name] = trimmed;
+    } else if (CHILD_ENV_ALLOWLIST.has(upper)) {
+      const existing = Object.keys(out).find((k) => k.toUpperCase() === upper);
+      if (!existing) out[name] = trimmed;
+    }
   }
   return out;
 }
 
+function mergeEnv(...sources: Array<NodeJS.ProcessEnv | Record<string, string | undefined>>): NodeJS.ProcessEnv {
+  const merged: NodeJS.ProcessEnv = {};
+  for (const source of sources) {
+    for (const [key, value] of Object.entries(source)) {
+      if (value === undefined) continue;
+      if (process.platform === "win32") {
+        const upper = key.toUpperCase();
+        for (const existing of Object.keys(merged)) {
+          if (existing.toUpperCase() === upper) delete merged[existing];
+        }
+      }
+      merged[key] = value;
+    }
+  }
+  return merged;
+}
+
 /** stdio params for the pinned local sic-escrow-mcp over node; only allowed env is forwarded. */
 export function sicMcpServerParams(options: SicMcpOptions = {}): StdioServerParameters {
+  const args = options.args?.filter((a) => a.trim().length > 0) ?? [];
   return {
-    command: options.command ?? process.execPath,
-    args: options.args ?? [sicMcpEntry()],
-    env: mcpChildEnv({ ...process.env, ...options.env }),
+    command: options.command?.trim() || process.execPath,
+    args: args.length > 0 ? args : [sicMcpEntry()],
+    env: mcpChildEnv(mergeEnv(process.env, options.env ?? {})),
   };
 }
 
@@ -247,6 +303,9 @@ export function redactedStderr(
  * Stderr of one MCP child, redacted and labeled with its signer: three server
  * processes in one demo must stay distinguishable in the log, and a crash
  * trace must never print a private key or proxy password.
+ *
+ * A single logical line may arrive split across several chunks: the prefix is
+ * added only when a new line starts, never repeated for a continuation chunk.
  */
 export function labeledStderr(
   env: NodeJS.ProcessEnv,
@@ -254,13 +313,27 @@ export function labeledStderr(
   sink: (text: string) => void = (text) => process.stderr.write(text),
 ): (chunk: Buffer | string) => void {
   const prefix = `[mcp ${label}] `;
+  let atLineStart = true;
   return (chunk) => {
     const text = redactEnvValues(String(chunk), env);
-    const lines = text.split(/\r?\n/);
-    const trailing = lines.pop() ?? "";
-    const labeled = lines.map((line) => `${prefix}${line}\n`).join("");
-    const tail = trailing === "" ? "" : `${prefix}${trailing}`;
-    if (labeled || tail) sink(labeled + tail);
+    if (text === "") return;
+    const parts = text.split(/(\r?\n)/);
+    let out = "";
+    for (const part of parts) {
+      if (part === "") continue;
+      if (part === "\n" || part === "\r\n") {
+        if (atLineStart) out += prefix;
+        out += part;
+        atLineStart = true;
+      } else {
+        if (atLineStart) {
+          out += prefix;
+          atLineStart = false;
+        }
+        out += part;
+      }
+    }
+    if (out) sink(out);
   };
 }
 
@@ -281,41 +354,110 @@ export function pluginVersion(): string {
   return "0.0.0";
 }
 
-async function connectStdio(options: SicMcpOptions, timeoutMs: number): Promise<McpClientLike> {
-  const env = { ...process.env, ...options.env };
+async function connectStdio(
+  options: SicMcpOptions,
+  timeoutMs: number,
+): Promise<{ client: McpClientLike; transport: StdioClientTransport }> {
+  const env = mergeEnv(process.env, options.env ?? {});
   const transport = new StdioClientTransport({ ...sicMcpServerParams(options), stderr: "pipe" });
   transport.stderr?.on("data", labeledStderr(env, options.label ?? "server", options.stderr));
   const client = new Client({ name: "sic-elizaos-plugin", version: pluginVersion() });
-  await withTimeout(client.connect(transport), timeoutMs, "MCP connect", () => {
-    void transport.close();
-  });
-  return client;
+  try {
+    await withTimeout(client.connect(transport), timeoutMs, "MCP connect", () => {
+      void transport.close().catch(() => undefined);
+    });
+  } catch (error) {
+    await transport.close().catch(() => {});
+    throw error;
+  }
+  return { client, transport };
 }
 
 export async function createStdioMcpCaller(options: SicMcpOptions = {}, deps: McpCallerDeps = {}): Promise<McpToolCaller> {
-  const env = { ...process.env, ...options.env };
+  const env = mergeEnv(process.env, options.env ?? {});
   const timeout = mcpTimeoutMs(env);
   let client: McpClientLike;
+  let transport: { close(): Promise<void> } | undefined;
+  let closed = false;
+  let brokenMessage: string | null = null;
   try {
-    client = deps.connect ? await withTimeout(deps.connect(), timeout, "MCP connect") : await connectStdio(options, timeout);
+    if (deps.connect) {
+      let timedOut = false;
+      const connectPromise = Promise.resolve(deps.connect()).then((c) => {
+        if (timedOut) void c.close().catch(() => undefined);
+        return c;
+      });
+      try {
+        client = await withTimeout(connectPromise, timeout, "MCP connect", () => {
+          timedOut = true;
+        });
+      } catch (error) {
+        timedOut = true;
+        throw error;
+      }
+    } else {
+      const connected = await connectStdio(options, timeout);
+      client = connected.client;
+      transport = connected.transport;
+    }
   } catch (error) {
     // A startup error can quote the command, the env or server output: it is
     // redacted here, before it reaches the agent or a log.
     throw new Error(redactEnvValues(errorMessage(error), env));
   }
+
+  const markBroken = (message: string): void => {
+    if (brokenMessage) return;
+    brokenMessage = message;
+    closed = true;
+    void client.close().catch(() => undefined);
+    void transport?.close().catch(() => undefined);
+  };
+  const assertOpen = (): void => {
+    if (brokenMessage) throw new Error(brokenMessage);
+    if (closed) throw new Error("MCP client is closed.");
+  };
+
   return {
     async listTools(): Promise<string[]> {
-      const { tools } = await withTimeout(client.listTools(), timeout, "MCP listTools");
-      return tools.map((tool) => tool.name);
+      assertOpen();
+      try {
+        const { tools } = await withTimeout(client.listTools(), timeout, "MCP listTools", () => {
+          markBroken("MCP client is broken after listTools timeout.");
+        });
+        return tools.map((tool) => tool.name);
+      } catch (error) {
+        if (!brokenMessage && !closed) markBroken(`MCP client is broken after listTools error: ${errorMessage(error)}`);
+        throw error;
+      }
     },
     async callTool(name: string, args: Record<string, unknown> = {}): Promise<McpToolResult> {
-      const result = await client.callTool({ name, arguments: args }, undefined, { timeout });
-      const content = (result.content ?? []) as { type: string; text?: string }[];
-      const text = content.map((item) => item.text ?? "").join("\n");
-      return { text, isError: Boolean(result.isError) };
+      assertOpen();
+      try {
+        const result = await withTimeout(
+          client.callTool({ name, arguments: args }, undefined, { timeout }),
+          timeout,
+          "MCP callTool",
+          () => {
+            markBroken("MCP client is broken after callTool timeout.");
+          },
+        );
+        const raw = (result && typeof result === "object" ? (result as { content?: unknown; isError?: unknown }).content : undefined);
+        const content = Array.isArray(raw) ? (raw as { type: string; text?: string }[]) : [];
+        const text = content.map((item) => item?.text ?? "").join("\n");
+        const isError = Boolean(result && typeof result === "object" && (result as { isError?: unknown }).isError);
+        return { text, isError };
+      } catch (error) {
+        if (!brokenMessage && !closed) markBroken(`MCP client is broken after callTool error: ${errorMessage(error)}`);
+        throw error;
+      }
     },
     async close(): Promise<void> {
-      await client.close();
+      if (closed) return;
+      closed = true;
+      const closers: Promise<unknown>[] = [client.close().catch(() => undefined)];
+      if (transport) closers.push(transport.close().catch(() => undefined));
+      await Promise.allSettled(closers);
     },
   };
 }

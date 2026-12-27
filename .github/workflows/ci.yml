@@ -35,10 +35,14 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
-      # I1-I19: the spend-cap, ledger, mainnet-gate and redaction invariants (test/invariants/).
+      # I1-I19: spend-cap, ledger, settle, mainnet-gate, redaction, and real-runtime invariants (test/invariants/).
       # A separate glob: `npm test` only covers test/*.test.ts and test/scripts/*.test.ts.
       - run: npm run test:invariants
       - run: npm run build
+      # Starts the pinned local sic-escrow-mcp and compares tools/list with the
+      # exact 15 tool names: the only check of the live tool surface. Needs the
+      # dist/ from the build above; writes a gitignored logs/mcp-smoke.log.
+      - run: npm run smoke:mcp
       # Asserts the tarball really contains dist/ (manifest `files`), README, LICENSE and SECURITY.md.
       # --ignore-scripts: the prepack hook (`npm run build`) already ran in the previous step, and
       # skipping it keeps lifecycle banners out of the captured stdout, so pack.json is pure JSON.
@@ -62,3 +66,22 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run test:consumer
+
+  # Windows is the maintainer's platform and the code has win32 branches
+  # (lock path folding, taskkill, path quoting): the ubuntu legs cannot see a
+  # regression there. Narrow on purpose - typecheck + unit tests, the suites
+  # that cover those branches - so the job stays fast and is not flaky on the
+  # slower runner; build/invariants/consumer stay on ubuntu.
+  windows:
+    name: Windows / node 24
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test

@@ -16,7 +16,7 @@ import {
 } from "node:fs";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
-import { formatUsdc, totalSpendCapBaseUnits } from "./limits.js";
+import { envValue, formatUsdc, totalSpendCapBaseUnits } from "./limits.js";
 import { errorMessage } from "./redact.js";
 
 const LEDGER_AMOUNT = /^(?:0|[1-9]\d*)$/;
@@ -32,13 +32,15 @@ type LedgerState = { settled: bigint; held: Map<string, bigint>; outcomes: Map<s
  */
 export const DEFAULT_LOCK_TIMEOUT_MS = 35_000;
 const LOCK_RETRY_MS = 10;
+/** Largest delay a Node timer can represent (2^31 - 1 ms). */
+const MAX_NODE_TIMEOUT_MS = 2_147_483_647;
 
-/** SIC_LOCK_TIMEOUT_MS (default 35 s); unset or invalid values keep the safe default. */
+/** SIC_LOCK_TIMEOUT_MS (default 35 s); unset, invalid, or oversized values keep the safe default. */
 export function lockTimeoutMs(env: NodeJS.ProcessEnv = process.env): number {
-  const raw = env.SIC_LOCK_TIMEOUT_MS?.trim();
+  const raw = envValue(env, "SIC_LOCK_TIMEOUT_MS");
   if (!raw) return DEFAULT_LOCK_TIMEOUT_MS;
   const parsed = Number(raw);
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_LOCK_TIMEOUT_MS;
+  return Number.isFinite(parsed) && parsed > 0 && parsed <= MAX_NODE_TIMEOUT_MS ? parsed : DEFAULT_LOCK_TIMEOUT_MS;
 }
 
 /**
@@ -129,7 +131,7 @@ export class SpendTracker {
   }
 
   get ledgerPath(): string | undefined {
-    return this.env.SIC_SPEND_LEDGER?.trim() || undefined;
+    return envValue(this.env, "SIC_SPEND_LEDGER");
   }
 
   private load(state: LedgerState): void {
@@ -156,13 +158,15 @@ export class SpendTracker {
       }
       return { settled: 0n, held: new Map(), outcomes: new Map() };
     }
+    // Mark as seen before reading: a present-but-unreadable ledger must not
+    // degrade into a "fresh start" if the file later disappears.
+    this.ledgerSeen = true;
     let text: string;
     try {
       text = readFileSync(file, "utf8");
     } catch (error) {
       throw new Error(`Refusing to spend: the SIC_SPEND_LEDGER ${file} cannot be read (${errorMessage(error)}). Total spend is unknown.`);
     }
-    this.ledgerSeen = true;
     const settled = { value: 0n };
     const held = new Map<string, bigint>();
     const outcomes = new Map<string, string>();
@@ -248,6 +252,7 @@ export class SpendTracker {
       }
       this.held.delete(id);
       if (entry.kind !== "release") this.settled += entry.amount;
+      this.outcomes.set(id, entry.kind);
       this.pending.delete(id);
     }
   }
@@ -282,11 +287,18 @@ export class SpendTracker {
   private append(entry: { kind: string; id: string; amount: bigint }): void {
     const file = this.ledgerPath;
     if (!file) return;
+    if (this.ledgerSeen && !existsSync(file)) {
+      throw new Error(
+        `Refusing to continue: the SIC_SPEND_LEDGER ${file} disappeared before append. Total spend would be under-counted.`,
+      );
+    }
     const line = `${JSON.stringify({ ts: new Date().toISOString(), tool: "sic_post_task", ...entry, amount: entry.amount.toString() })}\n`;
     const bytes = Buffer.from(line, "utf8");
     let fd: number | undefined;
     try {
-      fd = openSync(file, "a");
+      // Once seen, never recreate a disappeared ledger: open r+ so a missing file
+      // fails closed instead of being silently re-created by append mode.
+      fd = this.ledgerSeen ? openSync(file, "r+") : openSync(file, "a");
       // The file exists from here on: a later disappearance is not a fresh start.
       this.ledgerSeen = true;
       const size = fstatSync(fd).size;
@@ -295,7 +307,7 @@ export class SpendTracker {
         // leave a torn JSONL line and make the whole ledger unreadable.
         let offset = 0;
         while (offset < bytes.length) {
-          const written = writeSync(fd, bytes, offset, bytes.length - offset);
+          const written = writeSync(fd, bytes, offset, bytes.length - offset, size + offset);
           if (written <= 0) throw new Error(`the ledger write made no progress (${offset}/${bytes.length} bytes)`);
           offset += written;
         }
@@ -380,6 +392,7 @@ export class SpendTracker {
           }
           this.held.delete(id);
           if (kind !== "release") this.settled += amount;
+          this.outcomes.set(id, kind);
         });
         // Only a durable outcome finalizes: a settle/release that failed before
         // its line became durable can be retried once the ledger is repaired,
@@ -520,7 +533,10 @@ export function releaseFileLock(lockPath: string, token: string): void {
  * two spellings of the same ledger path must map to one lock (otherwise two
  * processes lock different names for the same file): the directory is
  * canonicalized to its on-disk spelling and a new file's name is folded.
- * Elsewhere the path is kept as written, because POSIX names are case-sensitive.
+ * On POSIX systems the path is kept as written: their file systems are normally
+ * case-sensitive, so two spellings are two files. A case-insensitive mount on a
+ * non-Windows system (e.g. the default macOS volume) is not detected and would
+ * still map two spellings to two locks - a known limitation, not folded here.
  * Internal, exported for the lock tests (not part of the plugin API).
  */
 export function ledgerLockPath(ledgerPath: string): string {

@@ -1,5 +1,5 @@
 SIC two-agent Anvil demo
-date: 2026-12-21T21:42:41.792Z
+date: 2026-12-23T21:54:04.590Z
 node v26.7.0; anvil Version: 1.11.0; forge Version: 1.11.0; sic-escrow-mcp@0.1.0 (pinned)
 starting fresh anvil on http://127.0.0.1:18545 (chain 31337)
 deploying upstream script/DeployLocal.s.sol (unmodified)
@@ -9,19 +9,20 @@ worker 0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65 (anvil #4)
 treasury 0x70997970C51812dc3A010C7d01b50e0d17dc79C8 (anvil #1)
 starting two sic-escrow-mcp@0.1.0 servers over stdio (separate signer keys)
 chain 31337 signer poster 0x90F79bf6EB2c4f870365E785982E1f101E93b906 writesEnabled true
+feeBps on-chain 50 (sic_config reports 50)
 balances start: poster 10000.000000 worker 0.000000 treasury 0.000000 escrow 0.000000
 assert poster mint: expected 10000.000000 got 10000.000000 OK
 assert worker start: expected 0.000000 got 0.000000 OK
 assert treasury start: expected 0.000000 got 0.000000 OK
 assert escrow start: expected 0.000000 got 0.000000 OK
 step post: poster -> sic_post_task (open task, 1 USDC, worker claims next)
-  taskId 1 tx 0x60d759108189f59fb122a6cdbc56f40c7456ad8b24712040312a2a166663b335 fee 5000 workerNet 995000
+  taskId 1 tx 0x2fb4bf96c94457e666f693ecbf8d445e95ae030a243dc23a8beda6cfc494b450 fee 5000 workerNet 995000
 negative: poster claims own task (open task, poster is the signer -> PosterCannotWork)
-negative claim own task: reverted in claimTask (MCP exposes no reason; contract cause: PosterCannotWork)
+negative claim own task: reverted in claimTask with PosterCannotWork
 step claim: worker -> sic_claim
   tx 0x9bfe861238b41e46ea2cce7e771ef1c6a0d2dc1c999b24a5eb148ed637af6d7e status Assigned
 negative: accept before submit (assigned task, poster is the signer -> InvalidStatus)
-negative accept before submit: reverted in acceptTask (MCP exposes no reason; contract cause: InvalidStatus)
+negative accept before submit: reverted in acceptTask with InvalidStatus(2)
 step submit: worker -> sic_submit
   tx 0xd988188f16ed2ca848927888e1c616ae191dec0e23174aaa4ee0a42d3bccfab2 status Submitted
 step accept: poster -> sic_accept
@@ -33,6 +34,6 @@ assert treasury delta: expected 0.005000 got 0.005000 OK
 assert escrow delta: expected 0.000000 got 0.000000 OK
 assert conservation: expected 10000.000000 got 10000.000000 OK
 assert task status accepted (got Accepted): OK
-assert task fee snapshot: expected 50 bps got 50 bps OK
+assert task fee snapshot: expected 50 bps (on-chain) got 50 bps OK
 ALL ASSERTIONS PASSED
 outcome: ALL ASSERTIONS PASSED

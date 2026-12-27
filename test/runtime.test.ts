@@ -24,39 +24,58 @@ function runtimeWith(settings: Record<string, unknown>): AgentRuntime {
 }
 
 describe("real AgentRuntime settings", { concurrency: false }, () => {
-  test("a real AgentRuntime character setting reaches the guard env", async () => {
-    const runtime = new AgentRuntime({ character });
-    assert.equal(runtime.getSetting("SIC_MCP_MAX_TASK_USDC"), "2");
+  test("safe connection settings reach env; security controls from character settings are ignored", async () => {
+    const runtime = new AgentRuntime({
+      character: {
+        ...character,
+        settings: {
+          SIC_MCP_MAX_TASK_USDC: "2",
+          SIC_MCP_ALLOW_WRITES: "true",
+          SIC_MAINNET: "true",
+          SIC_RPC_URL: "http://127.0.0.1:8545",
+          SIC_ESCROW_ADDRESS: "0x1111111111111111111111111111111111111111",
+          UNRELATED_SETTING: "ignored",
+        },
+      } as unknown as Character,
+    });
 
-    const env = sicMcpEnv(runtime, { env: { SIC_MCP_ALLOW_WRITES: "true" } });
-    assert.equal(env.SIC_MCP_MAX_TASK_USDC, "2");
+    const env = sicMcpEnv(runtime, { env: { SIC_MCP_ALLOW_WRITES: "false" } });
+    // Connection config is allowed from settings.
     assert.equal(env.SIC_RPC_URL, "http://127.0.0.1:8545");
-    assert.equal(env.SIC_MCP_ALLOW_WRITES, "true");
+    assert.equal(env.SIC_ESCROW_ADDRESS, "0x1111111111111111111111111111111111111111");
+    // Security controls from character settings are ignored.
+    assert.equal(env.SIC_MCP_MAX_TASK_USDC, undefined);
+    assert.equal(env.SIC_MAINNET, undefined);
+    // Explicit options still win.
+    assert.equal(env.SIC_MCP_ALLOW_WRITES, "false");
     assert.equal(env.UNRELATED_SETTING, undefined);
 
     const caller = mockCaller({ text: '{"dryRun":true}', isError: false });
-    const service = new SicMcpService(runtime, caller, { env, chainId: async () => 31337 });
-    await assert.rejects(() => service.callTool("sic_post_task", { amountUsdc: "2.5" }), /SIC_MCP_MAX_TASK_USDC is 2/);
-    assert.equal(caller.calls.length, 0);
+    const service = new SicMcpService(runtime, caller, {
+      env: { ...env, SIC_MCP_ALLOW_WRITES: "true" },
+      chainId: async () => 31337,
+    });
+    await service.callTool("sic_post_task", { amountUsdc: "2.5" });
+    assert.equal(caller.calls.length, 1);
   });
 
-  test("overlapping keys: settings win over process.env, explicit options win over both", () => {
-    const NAME = "SIC_OVERLAP_PRECEDENCE";
+  test("overlapping keys: settings win over process.env, explicit options win over both (safe key)", () => {
+    const NAME = "SIC_RPC_URL";
     const saved = process.env[NAME];
-    process.env[NAME] = "from-process-env";
+    process.env[NAME] = "http://process.example";
     try {
-      const runtime = runtimeWith({ [NAME]: "from-character-settings" });
-      assert.equal(sicMcpEnv(runtime)[NAME], "from-character-settings");
-      assert.equal(sicMcpEnv(runtime, { env: { [NAME]: "from-options" } })[NAME], "from-options");
+      const runtime = runtimeWith({ [NAME]: "http://settings.example" });
+      assert.equal(sicMcpEnv(runtime)[NAME], "http://settings.example");
+      assert.equal(sicMcpEnv(runtime, { env: { [NAME]: "http://options.example" } })[NAME], "http://options.example");
     } finally {
       if (saved === undefined) delete process.env[NAME];
       else process.env[NAME] = saved;
     }
   });
 
-  test("a SIC_* setting nested in settings.extra reaches the guard env", () => {
-    const runtime = runtimeWith({ extra: { SIC_EXTRA_ONLY: "42" } });
-    assert.equal(sicMcpEnv(runtime).SIC_EXTRA_ONLY, "42");
+  test("a safe SIC_* setting nested in settings.extra reaches the guard env", () => {
+    const runtime = runtimeWith({ extra: { SIC_RPC_URL: "http://extra.example" } });
+    assert.equal(sicMcpEnv(runtime).SIC_RPC_URL, "http://extra.example");
   });
 
   test("the signing key is never read from character settings", () => {

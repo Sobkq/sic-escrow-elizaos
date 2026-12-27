@@ -52,8 +52,30 @@ export type GuardOptions = {
   spend?: SpendTracker;
 };
 
+/**
+ * First non-empty (trimmed) env value for `key`: canonical name first, then
+ * case-insensitive uppercase scan on Windows (env names are case-insensitive there).
+ */
+export function envValue(
+  env: NodeJS.ProcessEnv | Record<string, string | undefined>,
+  key: string,
+  platform: NodeJS.Platform = process.platform,
+): string | undefined {
+  const direct = env[key]?.trim();
+  if (direct) return direct;
+  if (platform !== "win32") return undefined;
+  const upper = key.toUpperCase();
+  for (const [name, value] of Object.entries(env)) {
+    if (name.toUpperCase() === upper) {
+      const trimmed = value?.trim();
+      if (trimmed) return trimmed;
+    }
+  }
+  return undefined;
+}
+
 export function envFlag(env: NodeJS.ProcessEnv, name: string): boolean {
-  const raw = env[name]?.trim().toLowerCase();
+  const raw = envValue(env, name)?.toLowerCase();
   return raw === "1" || raw === "true" || raw === "yes";
 }
 
@@ -75,7 +97,7 @@ export function formatUsdc(units: bigint): string {
 
 /** SIC_MCP_MAX_TASK_USDC (default 5 USDC) in base units; a malformed limit refuses every spend. */
 export function spendCapBaseUnits(env: NodeJS.ProcessEnv = process.env): bigint {
-  const raw = env.SIC_MCP_MAX_TASK_USDC?.trim() || DEFAULT_MAX_TASK_USDC;
+  const raw = envValue(env, "SIC_MCP_MAX_TASK_USDC") ?? DEFAULT_MAX_TASK_USDC;
   const parsed = parseUsdc(raw);
   if (parsed === null) {
     throw new Error(`SIC_MCP_MAX_TASK_USDC must be a decimal USDC amount such as "5", got "${raw}". Refusing to spend.`);
@@ -85,7 +107,7 @@ export function spendCapBaseUnits(env: NodeJS.ProcessEnv = process.env): bigint 
 
 /** SIC_MCP_MAX_TOTAL_USDC (default 10 USDC) in base units; a malformed limit refuses every spend. */
 export function totalSpendCapBaseUnits(env: NodeJS.ProcessEnv = process.env): bigint {
-  const raw = env.SIC_MCP_MAX_TOTAL_USDC?.trim() || DEFAULT_MAX_TOTAL_USDC;
+  const raw = envValue(env, "SIC_MCP_MAX_TOTAL_USDC") ?? DEFAULT_MAX_TOTAL_USDC;
   const parsed = parseUsdc(raw);
   if (parsed === null) {
     throw new Error(`SIC_MCP_MAX_TOTAL_USDC must be a decimal USDC amount such as "10", got "${raw}". Refusing to spend.`);

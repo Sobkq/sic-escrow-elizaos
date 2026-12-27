@@ -14,6 +14,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createStdioMcpCaller, SIC_MCP_PACKAGE, type McpToolCaller, type SicMcpOptions } from "../src/mcp.js";
 import { BASE_MAINNET_CHAIN_ID, rpcChainId, SIC_WRITE_TOOL_NAMES } from "../src/guards.js";
+import { envValue } from "../src/guards/limits.js";
 
 const PACKAGE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const READ_TOOLS = ["sic_config", "sic_list_tasks", "sic_read_task"] as const;
@@ -38,7 +39,8 @@ export function pinnedMcpSpec(): string {
  * that runs anything - the -y/package flags belong to npx.
  */
 export function mainnetCallerOptions(env: NodeJS.ProcessEnv = process.env): SicMcpOptions {
-  return { command: "npx", args: ["-y", pinnedMcpSpec()], env };
+  // On Windows the npx shim is npx.cmd; spawn() without a shell cannot execute it as "npx".
+  return { command: process.platform === "win32" ? "npx.cmd" : "npx", args: ["-y", pinnedMcpSpec()], env };
 }
 
 function fail(message: string): never {
@@ -52,23 +54,23 @@ function firstLine(text: string): string {
 
 async function main(): Promise<void> {
   for (const name of ["SIC_PRIVATE_KEY", "SIC_MCP_ALLOW_WRITES"] as const) {
-    if (process.env[name]) fail(`${name} is set. This check is read-only: unset it and run again.`);
+    if (envValue(process.env, name)) fail(`${name} is set. This check is read-only: unset it and run again.`);
   }
-  const rpcUrl = process.env.SIC_RPC_URL?.trim();
-  const escrow = process.env.SIC_ESCROW_ADDRESS?.trim();
-  const usdc = process.env.SIC_USDC_ADDRESS?.trim();
+  const rpcUrl = envValue(process.env, "SIC_RPC_URL");
+  const escrow = envValue(process.env, "SIC_ESCROW_ADDRESS");
+  const usdc = envValue(process.env, "SIC_USDC_ADDRESS");
   if (!rpcUrl || !escrow || !usdc) {
     fail("Set SIC_RPC_URL, SIC_ESCROW_ADDRESS and SIC_USDC_ADDRESS (public values only; no key is needed or accepted).");
   }
 
   const chainId = await rpcChainId(rpcUrl);
   console.log(`rpc chain id: ${chainId}`);
-  const env: Record<string, string> = { ...process.env, SIC_RPC_URL: rpcUrl, SIC_ESCROW_ADDRESS: escrow, SIC_USDC_ADDRESS: usdc } as Record<string, string>;
-  if (chainId === BASE_MAINNET_CHAIN_ID) {
-    // The MCP server requires the mainnet opt-in even for reads. It is a flag, not a key.
-    env.SIC_MAINNET = "true";
-    console.log(`chain ${BASE_MAINNET_CHAIN_ID}: SIC_MAINNET=true set for the read-only child process`);
+  if (chainId !== BASE_MAINNET_CHAIN_ID) {
+    fail(`SIC_RPC_URL points to chain ${chainId}, not Base mainnet (${BASE_MAINNET_CHAIN_ID}). This script is a read-only Base mainnet check.`);
   }
+  const env: Record<string, string> = { ...process.env, SIC_RPC_URL: rpcUrl, SIC_ESCROW_ADDRESS: escrow, SIC_USDC_ADDRESS: usdc, SIC_MAINNET: "true" } as Record<string, string>;
+  // The MCP server requires the mainnet opt-in even for reads. It is a flag, not a key.
+  console.log(`chain ${BASE_MAINNET_CHAIN_ID}: SIC_MAINNET=true set for the read-only child process`);
 
   const caller: McpToolCaller = await createStdioMcpCaller(mainnetCallerOptions(env));
 
@@ -101,7 +103,14 @@ async function main(): Promise<void> {
 }
 
 // Only run as a CLI: tests import the pure option builders above.
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+const invokedAsScript = (): boolean => {
+  if (!process.argv[1]) return false;
+  const argvHref = pathToFileURL(path.resolve(process.argv[1])).href;
+  return process.platform === "win32"
+    ? argvHref.toLowerCase() === import.meta.url.toLowerCase()
+    : argvHref === import.meta.url;
+};
+if (invokedAsScript()) {
   try {
     await main();
   } catch (error) {

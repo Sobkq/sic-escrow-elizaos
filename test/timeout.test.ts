@@ -20,6 +20,8 @@ import {
   type McpClientLike,
 } from "../src/mcp.js";
 import { redactEnvValues } from "../src/guards/redact.js";
+// @ts-expect-error - plain .mjs script without declarations; its main() is guarded, so importing starts no server.
+import { parseArgs } from "../scripts/mcp-smoke.mjs";
 
 /** Every SIC_* name the installed (pinned) MCP server mentions, read from its dist. */
 function installedSicMcpEnvNames(): string[] {
@@ -59,11 +61,13 @@ describe("MCP call timeout", { concurrency: false }, () => {
     assert.equal(mcpTimeoutMs({ SIC_MCP_TIMEOUT_MS: "1500" }), 1500);
   });
 
-  test("a timeout above 2^31-1 is refused with a message, never silently disabled", () => {
+  test("a timeout above 2^31-1 falls back to the default like the RPC timeout, never disables the timer", () => {
     assert.equal(MAX_TIMER_MS, 2 ** 31 - 1);
     assert.equal(mcpTimeoutMs({ SIC_MCP_TIMEOUT_MS: String(MAX_TIMER_MS) }), MAX_TIMER_MS);
-    assert.throws(() => mcpTimeoutMs({ SIC_MCP_TIMEOUT_MS: String(MAX_TIMER_MS + 1) }), /SIC_MCP_TIMEOUT_MS=2147483648 is too large/);
-    assert.throws(() => mcpTimeoutMs({ SIC_MCP_TIMEOUT_MS: "1e10" }), /too large.*2\^31-1/);
+    // setTimeout would fire after 1 ms for a larger delay: keep the safe default.
+    assert.equal(mcpTimeoutMs({ SIC_MCP_TIMEOUT_MS: String(MAX_TIMER_MS + 1) }), DEFAULT_MCP_TIMEOUT_MS);
+    assert.equal(mcpTimeoutMs({ SIC_MCP_TIMEOUT_MS: "1e10" }), DEFAULT_MCP_TIMEOUT_MS);
+    assert.equal(mcpTimeoutMs({ SIC_MCP_TIMEOUT_MS: "Infinity" }), DEFAULT_MCP_TIMEOUT_MS);
   });
 
   test("createStdioMcpCaller passes the timeout to client.callTool", async () => {
@@ -121,6 +125,20 @@ describe("MCP call timeout", { concurrency: false }, () => {
     assert.equal(env.RANDOM_VAR, undefined);
   });
 
+  test("on Windows a lowercase SIC_* name is forwarded under its canonical spelling", () => {
+    // Windows env names are case-insensitive: the guards read env.SIC_RPC_URL
+    // and find `sic_rpc_url`, so the child must get it too (as the canonical name).
+    const windows = mcpChildEnv({ sic_rpc_url: "http://127.0.0.1:8545", Sic_Mcp_Allow_Writes: "true", path: "C:\\bin" }, "win32");
+    assert.equal(windows.SIC_RPC_URL, "http://127.0.0.1:8545");
+    assert.equal(windows.SIC_MCP_ALLOW_WRITES, "true");
+    assert.equal(windows.sic_rpc_url, undefined, "forwarded once, under the canonical name");
+    assert.equal(windows.path, "C:\\bin", "system names keep their spelling (Windows matches them case-insensitively)");
+    // POSIX names are case-sensitive: `sic_rpc_url` is not SIC_RPC_URL there,
+    // neither for the guards nor for the child, so it stays dropped.
+    const posix = mcpChildEnv({ sic_rpc_url: "http://127.0.0.1:8545", SIC_RPC_URL: "http://other:8545" }, "linux");
+    assert.deepEqual(posix, { SIC_RPC_URL: "http://other:8545" });
+  });
+
   test("SIC_CHILD_ENV is pinned exactly: a new SIC_* name must be a deliberate decision", () => {
     assert.deepEqual([...SIC_CHILD_ENV].sort(), [
       "SIC_ESCROW_ADDRESS",
@@ -150,6 +168,21 @@ describe("MCP call timeout", { concurrency: false }, () => {
     assert.match(smoke, /mcpChildEnv/);
     assert.doesNotMatch(smoke, /Object\.entries\(process\.env\)/);
     assert.ok(SIC_CHILD_ENV.has("SIC_RPC_URL"));
+  });
+
+  test("mcp-smoke passes args as an array: a path with a space stays one argument", () => {
+    const entry = "C:\\Users\\Pepe\\My Project\\node_modules\\sic-escrow-mcp\\dist\\mcp.js";
+    assert.deepEqual(parseArgs(undefined, [entry]), [entry]);
+    assert.deepEqual(parseArgs("  ", [entry]), [entry]);
+    // A single non-JSON argument is taken verbatim: no split on whitespace.
+    assert.deepEqual(parseArgs(entry, [entry]), [entry]);
+    assert.deepEqual(parseArgs('["--flag", "C:\\\\a b"]', [entry]), ["--flag", "C:\\a b"]);
+    assert.throws(() => parseArgs('["unterminated"', [entry]), /SIC_MCP_ARGS is not valid JSON/);
+    assert.throws(() => parseArgs('["a", 1]', [entry]), /JSON array of strings/);
+    assert.throws(() => parseArgs("[1]", [entry]), /JSON array of strings/);
+    const smoke = readFileSync(new URL("../scripts/mcp-smoke.mjs", import.meta.url), "utf8");
+    assert.match(smoke, /parseArgs\((process\.env\.SIC_MCP_ARGS|envValue\("SIC_MCP_ARGS"\))/);
+    assert.doesNotMatch(smoke, /splitArgs|split\(" "\)/);
   });
 
   test("connect timed out: a hanging connect fails after SIC_MCP_TIMEOUT_MS", async () => {

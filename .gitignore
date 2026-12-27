@@ -2,3 +2,10 @@ node_modules/
 dist/
 pack.json
 logs/mcp-smoke.log
+# A failed demo run keeps its output next to the transcript (it can contain the
+# unredacted stderr of the MCP child) and the atomic writer leaves temps/backups.
+logs/*.failed.log
+*.tmp
+*.bak
+# The upstream demo checkout (npm run setup:demo) and other local work files.
+work/

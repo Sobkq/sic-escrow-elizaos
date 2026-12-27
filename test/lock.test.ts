@@ -131,7 +131,7 @@ describe("cross-process ledger lock (real child processes)", { concurrency: fals
     assert.equal(existsSync(lock), false, "the crashed lock is taken over and released");
   });
 
-  test("a crashed holder's lock is taken over in one retry, not after a stale age (< 100 ms)", async (t) => {
+  test("a crashed holder's lock is taken over at once, not after the lock timeout", async (t) => {
     const dir = tempDir(t);
     const env = { SIC_SPEND_LEDGER: path.join(dir, "spend.jsonl") };
     const lock = `${env.SIC_SPEND_LEDGER}.lock`;
@@ -140,7 +140,11 @@ describe("cross-process ledger lock (real child processes)", { concurrency: fals
     const started = performance.now();
     await new SpendTracker(env).reserve(USDC);
     const elapsed = performance.now() - started;
-    assert.ok(elapsed < 100, `the dead holder is detected by its pid, not by age (${Math.round(elapsed)} ms)`);
+    // A cold CI filesystem (Windows runner, antivirus) can take seconds for the
+    // takeover; waiting for the holder to age out would take the 35 s lock
+    // timeout instead, so this margin still proves the decision is the dead pid.
+    const takeoverBudgetMs = 5_000;
+    assert.ok(elapsed < takeoverBudgetMs, `the dead holder is detected by its pid, not by age (${Math.round(elapsed)} ms)`);
     assert.equal(existsSync(lock), false, "the taken-over lock is released");
   });
 

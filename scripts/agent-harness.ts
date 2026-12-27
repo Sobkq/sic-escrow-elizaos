@@ -104,7 +104,9 @@ export function parseFoundryLock(json: unknown): FoundryDep[] {
     visit(value);
     deps.push(dep);
   }
-  return deps.sort((a, b) => a.name.localeCompare(b.name));
+  // Explicit locale: the default follows the OS (Windows en-US vs Ubuntu
+  // C.UTF-8), and a dependency order that differs per machine is not a pin.
+  return deps.sort((a, b) => a.name.localeCompare(b.name, "en"));
 }
 
 /**
@@ -237,6 +239,11 @@ function runChild(command: string, args: string[], options: RunOptions = {}): Pr
       stderr += chunk.toString();
     });
     child.once("error", (error) => {
+      if (timedOut) {
+        // AbortError from our own timeout: keep the SIGKILL escalation alive and
+        // let the "close" handler resolve with timedOut=true.
+        return;
+      }
       cleanup();
       // A spawn/kill error is final, but the output collected so far is kept.
       reject(new Error(describeRunFailure(label, { code: -1, stdout, stderr, timedOut, spawnError: error.message }, timeoutMs)));
@@ -413,7 +420,7 @@ export function encodeWord(arg: bigint | string): string {
  * so this probe is the independent on-chain proof of the revert cause.
  */
 export async function revertReason(probe: RevertProbe, escrow: string, rpcUrl: string): Promise<string | undefined> {
-  const selector = firstLine((await run("cast", ["sig", probe.signature])).stdout);
+  const selector = firstLine((await run("cast", ["sig", probe.signature], { timeoutMs: 30_000 })).stdout);
   if (!/^0x[0-9a-fA-F]{8}$/.test(selector)) throw new Error(`cast sig ${probe.signature} returned ${selector}`);
   const data = selector + (probe.args ?? []).map(encodeWord).join("");
   const result = await runAllowFailure("cast", ["call", escrow, data, "--from", probe.from, "--rpc-url", rpcUrl, "--json"], {
@@ -421,8 +428,20 @@ export async function revertReason(probe: RevertProbe, escrow: string, rpcUrl: s
   });
   if (result.code === 0) return undefined;
   try {
-    const json = JSON.parse(result.stdout) as { errors?: Array<{ message?: string; details?: { reason?: string } }> };
-    return json.errors?.[0]?.details?.reason ?? json.errors?.[0]?.message;
+    const json = JSON.parse(result.stdout) as {
+      errors?: Array<{ message?: string; details?: { reason?: string; message?: string } }>;
+      error?: { message?: string; reason?: string } | string;
+      reason?: string;
+      revertReason?: string;
+    };
+    return (
+      json.errors?.[0]?.details?.reason ??
+      json.errors?.[0]?.details?.message ??
+      json.errors?.[0]?.message ??
+      (typeof json.error === "string" ? json.error : json.error?.reason ?? json.error?.message) ??
+      json.reason ??
+      json.revertReason
+    );
   } catch {
     return undefined;
   }
@@ -640,13 +659,17 @@ export async function startDemo(transcript: Transcript, options: StartOptions): 
   for (const tool of ["anvil", "forge", "cast"]) await requireTool(tool);
   sicMcpEntry(); // the pinned local server must be installed (npm ci)
 
-  const port = process.env[options.portEnv] ?? options.defaultPort;
+  const port = (process.env[options.portEnv] ?? options.defaultPort).trim();
+  const portNum = Number(port);
+  if (!/^\d+$/.test(port) || !Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
+    throw new Error(`${options.portEnv} must be an integer port (1-65535), got: ${port || "(empty)"}`);
+  }
   const rpcUrl = `http://127.0.0.1:${port}`;
   log(options.title);
   log(`date: ${new Date().toISOString()}`);
   log(`node ${process.version}; ${await versionOf("anvil")}; ${await versionOf("forge")}; ${MCP_PACKAGE} (pinned)`);
 
-  if (await portInUse(Number(port))) throw new Error(`Port ${port} is already in use. Set ${options.portEnv} to a free port.`);
+  if (await portInUse(portNum)) throw new Error(`Port ${port} is already in use. Set ${options.portEnv} to a free port.`);
   if (!existsSync(UPSTREAM_ROOT)) throw missingUpstreamError();
 
   let anvil: ChildProcess | undefined;
@@ -658,8 +681,25 @@ export async function startDemo(transcript: Transcript, options: StartOptions): 
     await worker?.close().catch(() => {});
     await arbiter?.close().catch(() => {});
     if (anvil?.pid) {
-      if (process.platform === "win32") spawnSync("taskkill", ["/PID", String(anvil.pid), "/T", "/F"], { stdio: "ignore" });
-      else anvil.kill("SIGTERM");
+      if (process.platform === "win32") {
+        spawnSync("taskkill", ["/PID", String(anvil.pid), "/T", "/F"], { stdio: "ignore" });
+      } else {
+        const exited = new Promise<void>((resolve) => anvil.once("close", () => resolve()));
+        try {
+          anvil.kill("SIGTERM");
+        } catch {
+          // already gone
+        }
+        await Promise.race([exited, new Promise<void>((resolve) => setTimeout(resolve, 2_000))]);
+        if (anvil.exitCode === null && anvil.signalCode === null) {
+          try {
+            anvil.kill("SIGKILL");
+          } catch {
+            // already gone
+          }
+          await Promise.race([exited, new Promise<void>((resolve) => setTimeout(resolve, 2_000))]);
+        }
+      }
     }
   };
 
@@ -669,7 +709,10 @@ export async function startDemo(transcript: Transcript, options: StartOptions): 
       stdio: ["ignore", "pipe", "pipe"],
     });
     anvil = node;
-    node.once("error", () => {});
+    let spawnError: Error | undefined;
+    node.once("error", (error) => {
+      spawnError = error instanceof Error ? error : new Error(String(error));
+    });
     // Anvil prints its development accounts and keys on startup. Keep only enough
     // output to parse them, and never log this buffer.
     let anvilOut = "";
@@ -678,15 +721,23 @@ export async function startDemo(transcript: Transcript, options: StartOptions): 
       if (anvilOut.length < 64_000) anvilOut += chunk.toString();
     });
     node.stderr?.on("data", (chunk: Buffer) => {
-      anvilErr += chunk.toString();
+      if (anvilErr.length < 64_000) anvilErr += chunk.toString();
     });
     try {
       await waitForRpc(rpcUrl);
     } catch (error) {
+      if (spawnError) throw new Error(`Failed to start anvil: ${spawnError.message}`);
       throw new Error(`${error instanceof Error ? error.message : String(error)} anvil: ${firstLine(anvilErr) || "(no output)"}`);
     }
 
-    const accounts = parseAnvilAccounts(anvilOut);
+    // RPC can answer before anvil flushes the account block to stdout; wait for it.
+    const accountsDeadline = Date.now() + 10_000;
+    let accounts = parseAnvilAccounts(anvilOut);
+    while (accounts.length < 5 && Date.now() < accountsDeadline) {
+      if (spawnError) throw new Error(`Failed to start anvil: ${spawnError.message}`);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      accounts = parseAnvilAccounts(anvilOut);
+    }
     const needsArbiter = options.arbiter === true;
     if (accounts.length < 5 || !accounts[0] || !accounts[1] || !accounts[3] || !accounts[4] || (needsArbiter && !accounts[2])) {
       throw new Error("Could not read the Anvil development accounts from its startup output.");

@@ -10,28 +10,38 @@ import { createStdioMcpCaller, type McpCallerDeps, type McpToolCaller, type McpT
 export const SIC_MCP_SERVICE = "sic_mcp";
 
 /**
- * Settings a character may never inject into the plugin's env. The signing key
- * belongs to the MCP server's own environment (docs/security.md), so a
- * `SIC_PRIVATE_KEY` in character settings is ignored instead of forwarded.
+ * Character settings may only supply non-sensitive connection config. Security
+ * controls (writes/mainnet/caps/ledger/timeouts/command/args) and the signing
+ * key must come from the process environment or explicit plugin options, never
+ * from character settings.
  */
-const CHARACTER_SETTINGS_DENY = new Set(["SIC_PRIVATE_KEY"]);
+const CHARACTER_SETTINGS_ALLOW = new Set(["SIC_RPC_URL", "SIC_ESCROW_ADDRESS", "SIC_USDC_ADDRESS"]);
 
 /**
- * SIC_* settings from the ElizaOS character (`settings` and `settings.extra`),
+ * Safe SIC_* settings from the ElizaOS character (`settings` and `settings.extra`),
  * read through `runtime.getSetting` so the runtime keeps ownership of
- * precedence, decryption and defaults. `SIC_PRIVATE_KEY` is never read here.
+ * precedence, decryption and defaults. Only connection-config keys are accepted.
  */
 export function sicSettingsFromRuntime(runtime: IAgentRuntime): Record<string, string> {
   const settings = (runtime.character?.settings ?? {}) as Record<string, unknown>;
   const extra =
     typeof settings.extra === "object" && settings.extra !== null ? (settings.extra as Record<string, unknown>) : {};
-  const keys = [...new Set([...Object.keys(settings), ...Object.keys(extra)])].filter(
-    (key) => key.startsWith("SIC_") && !CHARACTER_SETTINGS_DENY.has(key),
-  );
+  const canonical = (key: string): string | undefined => {
+    if (CHARACTER_SETTINGS_ALLOW.has(key)) return key;
+    if (process.platform !== "win32") return undefined;
+    const upper = key.toUpperCase();
+    for (const allowed of CHARACTER_SETTINGS_ALLOW) if (allowed.toUpperCase() === upper) return allowed;
+    return undefined;
+  };
+  const keys = [...new Set([...Object.keys(settings), ...Object.keys(extra)])];
   const env: Record<string, string> = {};
   for (const key of keys) {
+    const outKey = canonical(key);
+    if (!outKey) continue;
     const value = runtime.getSetting(key);
-    if (value !== null && value !== undefined && value !== "") env[key] = String(value);
+    if (value === null || value === undefined) continue;
+    const trimmed = String(value).trim();
+    if (trimmed !== "") env[outKey] = trimmed;
   }
   return env;
 }
@@ -39,10 +49,37 @@ export function sicSettingsFromRuntime(runtime: IAgentRuntime): Record<string, s
 /**
  * Env for the MCP child and the guards: process env, then character SIC_*
  * settings, then explicit options. On an overlapping key each later source
- * wins: options > character settings > process.env.
+ * wins: options > character settings > process.env. On Windows, key matching
+ * is case-insensitive so a differently-cased override does not lose precedence.
  */
 export function sicMcpEnv(runtime: IAgentRuntime, options: SicMcpOptions = {}): NodeJS.ProcessEnv {
-  return { ...process.env, ...sicSettingsFromRuntime(runtime), ...options.env };
+  const merged: NodeJS.ProcessEnv = {};
+  const assign = (key: string, value: string | undefined): void => {
+    if (value === undefined) return;
+    if (process.platform === "win32") {
+      const upper = key.toUpperCase();
+      for (const existing of Object.keys(merged)) {
+        if (existing.toUpperCase() === upper) delete merged[existing];
+      }
+    }
+    merged[key] = value;
+  };
+  for (const [key, value] of Object.entries(process.env)) assign(key, value);
+  for (const [key, value] of Object.entries(sicSettingsFromRuntime(runtime))) assign(key, value);
+  for (const [key, value] of Object.entries(options.env ?? {})) assign(key, value);
+  return merged;
+}
+
+function isCallerFailure(error: unknown): boolean {
+  const msg = errorMessage(error);
+  return (
+    msg.includes("timed out after") ||
+    msg.includes("MCP client is broken") ||
+    msg.includes("MCP client is closed") ||
+    msg.includes("MCP connect") ||
+    msg.includes("MCP listTools") ||
+    msg.includes("MCP callTool")
+  );
 }
 
 export class SicMcpService extends Service {
@@ -79,7 +116,18 @@ export class SicMcpService extends Service {
   }
 
   async callTool(name: string, args?: Record<string, unknown>): Promise<McpToolResult> {
-    if (!this.caller) throw new Error("SIC MCP client is not connected.");
-    return guardedCall(this.caller, name, args ?? {}, this.guards);
+    const caller = this.caller;
+    if (!caller) throw new Error("SIC MCP client is not connected.");
+    try {
+      return await guardedCall(caller, name, args ?? {}, this.guards);
+    } catch (error) {
+      // A timeout/transport failure leaves the stdio caller unusable. Drop it so a
+      // broken caller is never reused silently; the next start creates a fresh one.
+      if (this.caller === caller && isCallerFailure(error)) {
+        this.caller = null;
+        await caller.close().catch(() => undefined);
+      }
+      throw error;
+    }
   }
 }

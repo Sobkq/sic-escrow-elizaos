@@ -1,3 +1,4 @@
+import { envValue } from "./limits.js";
 import { errorMessage } from "./redact.js";
 
 export type ChainIdProbe = () => Promise<number>;
@@ -17,7 +18,7 @@ const MAX_RPC_TIMEOUT_MS = 2_147_483_647;
  * oversized values keep the safe default.
  */
 export function rpcTimeoutMs(env: NodeJS.ProcessEnv = process.env): number {
-  const raw = env.SIC_RPC_TIMEOUT_MS?.trim();
+  const raw = envValue(env, "SIC_RPC_TIMEOUT_MS");
   if (!raw) return DEFAULT_RPC_TIMEOUT_MS;
   const parsed = Number(raw);
   return Number.isFinite(parsed) && parsed > 0 && parsed <= MAX_RPC_TIMEOUT_MS ? parsed : DEFAULT_RPC_TIMEOUT_MS;
@@ -53,7 +54,11 @@ export async function rpcChainId(
   if (!response.ok) throw new Error(`RPC answered HTTP ${response.status}.`);
   let payload: { result?: unknown; error?: { message?: string } };
   try {
-    payload = (await response.json()) as typeof payload;
+    const raw = (await response.json()) as unknown;
+    if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+      throw new Error("RPC response was not a JSON object.");
+    }
+    payload = raw as typeof payload;
   } catch (error) {
     // The body can hang after the headers arrived: the same timeout signal
     // aborts the read, and the caller gets a timeout, not a raw AbortError.
@@ -70,7 +75,7 @@ export async function rpcChainId(
 /** Chain id probe from the environment: eth_chainId over SIC_RPC_URL. */
 export function rpcChainIdFromEnv(env: NodeJS.ProcessEnv): ChainIdProbe {
   return () => {
-    const rpcUrl = env.SIC_RPC_URL?.trim();
+    const rpcUrl = envValue(env, "SIC_RPC_URL");
     if (!rpcUrl) throw new Error("SIC_RPC_URL is not set");
     return rpcChainId(rpcUrl, fetch, rpcTimeoutMs(env));
   };

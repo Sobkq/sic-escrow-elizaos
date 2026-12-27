@@ -98,6 +98,20 @@ function pinnedMcpVersion() {
 }
 
 /**
+ * Exact @elizaos/core version the dev tree resolves (package-lock.json). A range
+ * would let the consumer smoke install a newer core than dev, so it would test
+ * a different dependency tree than the one this repo runs.
+ */
+function lockedElizaosVersion() {
+  const lock = JSON.parse(readFileSync(path.join(packageRoot, "package-lock.json"), "utf8"));
+  const version = lock.packages?.["node_modules/@elizaos/core"]?.version;
+  if (typeof version !== "string" || version === "") {
+    throw new Error("@elizaos/core is not pinned in package-lock.json.");
+  }
+  return version;
+}
+
+/**
  * Local sic-escrow-mcp source when the registry does not have it: the installed
  * dependency first, then any copy under work/upstream (found by manifest name).
  */
@@ -152,9 +166,10 @@ try {
     mcpSource = "local tarball";
   }
 
-  // The plugin's peer dependency must be present like in a real ElizaOS app.
-  const pluginManifest = JSON.parse(readFileSync(path.join(packageRoot, "package.json"), "utf8"));
-  const elizaosPeer = pluginManifest.peerDependencies?.["@elizaos/core"] ?? "^2.0.5";
+  // The plugin's peer dependency must be present like in a real ElizaOS app,
+  // at the exact version the dev lock resolves (not a range: the smoke must
+  // exercise the same core the repo's tests run against).
+  const elizaosVersion = lockedElizaosVersion();
   writeFileSync(
     path.join(consumer, "package.json"),
     `${JSON.stringify(
@@ -163,7 +178,7 @@ try {
         version: "0.0.0",
         private: true,
         type: "module",
-        dependencies: { "@elizaos/core": elizaosPeer },
+        dependencies: { "@elizaos/core": elizaosVersion },
       },
       null,
       2,
@@ -172,6 +187,14 @@ try {
 
   // No overrides from our manifest apply here: exactly what a consumer gets.
   run("npm", ["install", "--no-audit", "--no-fund", "--ignore-scripts", pluginTarball, mcpSpec], consumer);
+
+  // Print and verify the resolved core version: a silent range would hide
+  // that the smoke tested a different tree than dev.
+  const installedCore = JSON.parse(readFileSync(path.join(consumer, "node_modules", "@elizaos", "core", "package.json"), "utf8"));
+  if (installedCore.version !== elizaosVersion) {
+    throw new Error(`consumer installed @elizaos/core@${installedCore.version}, but package-lock.json pins ${elizaosVersion}.`);
+  }
+  console.log(`@elizaos/core@${installedCore.version} installed in the consumer (from package-lock.json)`);
 
   const nested = path.join(consumer, "node_modules", "@sic", "plugin-elizaos", "node_modules", SIC_MCP_PACKAGE);
   if (existsSync(nested)) {

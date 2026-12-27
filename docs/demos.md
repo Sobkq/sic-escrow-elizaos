@@ -5,22 +5,23 @@ Both demos boot a fresh Anvil, deploy the unmodified upstream `script/DeployLoca
 ## Requirements
 
 - Node.js 24+ and npm (the demos are `tsx scripts/demo.ts` / `tsx scripts/demo-edge.ts` from this package). The scripts check the Node.js major at startup and fail with a clear message below 24.
-- Foundry (`anvil`, `forge`, `cast`) in `PATH` - verified with 1.11.0. On Windows: `$env:PATH = "$env:USERPROFILE\.foundry\bin;$env:PATH"`.
-- `git` in `PATH` and network access for the first `npm run setup:demo` (it clones the upstream repository and its Foundry dependencies). `npm run demo` itself needs no network.
-- The upstream checkout at `work/upstream/sic-escrow` relative to the **repository root** (a standalone clone: the package root itself; inside the monorepo: the root above `local/integrations/elizaos`) with Foundry deps under `lib/` (the deploy script is used as-is, never modified). `npm run setup:demo` bootstraps it - see below.
+- `git` in `PATH` and network access for the first `npm run setup:demo` only (it clones the upstream repository and its pinned Foundry dependencies). No network is needed after setup.
+- Foundry (`anvil`, `forge`, `cast`) in `PATH` for `npm run demo` / `npm run demo:edge` - verified with 1.11.0. On Windows: `$env:PATH = "$env:USERPROFILE\.foundry\bin;$env:PATH"`.
+- The upstream checkout at `work/upstream/sic-escrow` relative to the repository root (the package root in a standalone clone) with Foundry deps under `lib/` (the deploy script is used as-is, never modified). `npm run setup:demo` bootstraps it - see below.
 - No network access at demo time: `sic-escrow-mcp` is installed from `package-lock.json`, not fetched by `npx`.
+
+Prereq summary: `setup:demo` = Node + git + network; `demo` / `demo:edge` = Node + Foundry (no network after setup).
 
 All keys in the demos are public Foundry Anvil development keys (#0 deployer, #1 treasury, #2 arbiter, #3 poster, #4 worker); the demos refuse any chain other than 31337.
 
 ## Quickstart
 
-From this package's root (after `npm ci`; needs Foundry, git and network for the first setup - see above):
+From this package's root (see Requirements for the `setup:demo` vs `demo` prereqs):
 
 ```bash
 npm ci
-npm run setup:demo   # first time only: upstream checkout + pinned Foundry deps
-npm run demo
-# inside the sic-escrow monorepo: npm run demo --prefix local/integrations/elizaos
+npm run setup:demo   # one-time: upstream checkout + pinned Foundry deps (needs network)
+npm run demo         # demo command (one command, after setup; needs Foundry, no network)
 ```
 
 ### What `npm run setup:demo` does
@@ -28,17 +29,17 @@ npm run demo
 1. Clones `https://github.com/siccfo/sic-escrow` (depth 1) into `work/upstream/sic-escrow` when that checkout is missing.
 2. Reads `foundry.lock` from the checkout and installs every dependency whose `lib/<name>` is missing or empty - a partially populated `lib/` is completed, not skipped as a whole.
 3. Clones each pin by its tag (shallow) or its rev. `forge install` alone is not used: with a lockfile and an empty `lib/` it is a no-op.
-4. If a pin cannot be reproduced from the lock (the tag clone fails and the rev clone fails), it prints a `WARNING` and installs the default branch instead (accepted risk: that dependency then floats). A tag that clones successfully but resolves to a different rev than the lock pins fails the setup instead of silently floating.
+4. If a pin cannot be reproduced from the lock (a tag/rev clone fails, or the tag resolves to a different rev than the lock pins), `setup:demo` fails with a clear error instead of installing an unpinned ref.
 
 It is idempotent: with the checkout and every dependency present it does nothing. The pins come from the upstream `foundry.lock`, never from this package.
 
-Both demos accept `--no-write` (`npm run demo -- --no-write`): every assertion still runs, but the tracked transcripts and SVGs are left untouched - use it in CI or when you do not want artifact churn in `git status`.
+Both demos accept `--no-write` (`npm run demo -- --no-write`): every assertion still runs, but the tracked transcripts and SVGs are left untouched - use it when you do not want artifact churn in `git status`. The demos are not run in CI (they need Foundry and the upstream checkout); CI runs typecheck, the unit and invariant suites, build, `smoke:mcp`, and a package-content assertion on the Node matrix, plus a separate consumer-smoke job (and a narrow Windows typecheck+unit job).
 
-## What the demos prove - and what they do not
+## What this proves / does not prove
 
-The demos prove the **MCP server + deployed contract** wiring end to end: one real `sic-escrow-mcp` process per signer, real transactions on a fresh Anvil, exact USDC deltas and conservation, and negative paths whose revert cause is verified independently. The MCP only reports `The contract function "X" reverted.`, so the harness reproduces the call with `cast call` and matches the decoded error (e.g. `InvalidStatus(2)`): a revert without a reason fails the demo instead of passing.
+**Proves (MCP + contract E2E):** a real `sic-escrow-mcp` server process per signer driving real transactions against unmodified upstream contracts on a fresh Anvil - exact USDC deltas (zero tolerance), USDC conservation, and negative paths whose revert cause is verified independently. The MCP only reports `The contract function "X" reverted.`, so the harness reproduces the call with `cast call` and matches the decoded error (e.g. `InvalidStatus(2)`): a revert without a reason fails the demo instead of passing.
 
-They do not exercise the ElizaOS plugin itself (actions, guards, redaction, spend caps) - the plugin test suite (`npm test`) covers that.
+**Does not prove (not an ElizaOS runtime conversation demo):** this does not exercise an ElizaOS agent/runtime conversation. The ElizaOS plugin layer is proven by `npm test` (action/runtime/script layer, mock MCP), `npm run test:invariants` (guards/spend/redaction/mainnet-gate invariants, mock MCP / real-runtime invariants), and `npm run smoke:mcp` (real pinned MCP 15-tool surface over stdio, `tools/list` only, after `npm run build`).
 
 ## Two-agent happy path
 
@@ -59,7 +60,7 @@ Chain time is moved with `evm_increaseTime` + `evm_mine` (the 3-day review windo
 
 ## Visual demo
 
-Both transcripts are rendered to SVG from the real run - no hand-drawn screenshot. A passing `npm run demo` / `npm run demo:edge` rewrites the transcripts and the images as one transaction (staged temp files, backups and a rollback, so a failed run never leaves a partial overwrite); pass `--no-write` to skip it. `npm run svg -- logs/demo-transcript.log docs/demo.svg "npm run demo - SIC two-agent Anvil demo"` regenerates one from a committed transcript, and the committed SVGs are checked against the committed transcripts (a stale image fails `npm test`).<!-- claim: demo-svg-fresh -->
+Both transcripts are rendered to SVG from the real run - no hand-drawn screenshot. A passing `npm run demo` / `npm run demo:edge` rewrites the transcripts and the images as one transaction (staged temp files, backups and a rollback, so a failed run never leaves a partial overwrite); pass `--no-write` to skip it. `npm run svg -- logs/demo-transcript.log docs/demo.svg "npm run demo - SIC two-agent Anvil demo"` regenerates one from a committed transcript, and the committed SVGs are checked against the committed transcripts (a stale image fails `npm test`), as are the negative lines of every published transcript checked against the format the current harness emits (a transcript from an older harness fails too).<!-- claim: demo-svg-fresh --><!-- claim: demo-transcript-format -->
 
 ![Two-agent Anvil demo: post, claim, submit, accept with exact USDC deltas](demo.svg)
 
@@ -67,10 +68,10 @@ Both transcripts are rendered to SVG from the real run - no hand-drawn screensho
 
 ## CI
 
-`.github/workflows/ci.yml` runs two jobs. The `test` job (matrix Node 24/26) runs `npm ci`, `npm run typecheck`, `npm test`, `npm run test:invariants` (the I1-I19 spend-cap, ledger, mainnet-gate and redaction invariants from `test/invariants/`) and `npm run build`, then asserts the package content (`npm pack --dry-run --json` must contain `dist/plugin.js`, `dist/plugin.d.ts`, `README.md`, `LICENSE` and `SECURITY.md`). The `consumer-smoke` job runs `npm ci` and `npm run test:consumer`: it packs the plugin, installs the tarball together with `sic-escrow-mcp` (from the registry in CI - the local fallback is disabled there - at exactly the version the plugin pins) in a clean temporary project, imports the package and starts the MCP service through its public API.<!-- claim: ci-steps -->
+`.github/workflows/ci.yml` runs three jobs. The `test` job (matrix Node 24/26) runs `npm ci`, `npm run typecheck`, `npm test`, `npm run test:invariants` (all `test/invariants/*.test.ts`: spend-cap/ledger, settle, mainnet-gate/redaction and real-runtime invariants, including negative-control/mutant cases), `npm run build`, `npm run smoke:mcp` (live pinned-MCP `tools/list` against the built `dist/`), then asserts the package content (`npm pack --dry-run --json` must contain `dist/plugin.js`, `dist/plugin.d.ts`, `README.md`, `LICENSE` and `SECURITY.md`). The `consumer-smoke` job runs `npm ci` and `npm run test:consumer` (network/registry-required; not for offline review): it packs the plugin, installs the tarball together with `sic-escrow-mcp` (from the registry in CI - the local fallback is disabled there - at exactly the version the plugin pins) in a clean temporary project, imports the package and starts the MCP service through its public API. The `windows` job runs `npm run typecheck` and `npm test` on Node 24.<!-- claim: ci-steps -->
 
 Matrix rationale: `@elizaos/core` - a peer dependency (installed for tests through devDependencies) imported by `src/service.ts` - declares `engines.node >= 24`, so Node 20/22 are unsupported legs and were dropped. The matrix is Node 24 (the declared floor and oldest LTS) and Node 26 (the current LTS line, used for local verification); this package's own `engines` mirrors the floor (`>=24`).<!-- claim: node-floor-24 -->
 
-The workflow uses no secrets. The unit tests use a mock MCP caller; the separate `consumer-smoke` job does start the real `sic-escrow-mcp` server - in a clean temporary project, with no chain, no keys and no `SIC_*` environment. The manual `npm run smoke:mcp` stays out of CI because it writes `logs/mcp-smoke.log`. The workflow assumes this directory is the repository root (the package's own repo).
+The workflow uses no secrets. The unit tests use a mock MCP caller; the separate `consumer-smoke` job does start the real `sic-escrow-mcp` server - in a clean temporary project, with no chain, no keys and no `SIC_*` environment. CI also runs `npm run smoke:mcp` in the `test` job (after `npm run build`); a manual local run needs a build first (`dist/mcp.js`) and writes `logs/mcp-smoke.log`, which is gitignored, so a run leaves no repository churn.
 
-CI is green on GitHub for both Node 24 and Node 26 (see the Actions page: https://github.com/Sobkq/sic-escrow-elizaos/actions): every step of both jobs (`npm ci`, `npm run typecheck`, `npm test`, `npm run test:invariants`, `npm run build`, package-content assertion, `npm run test:consumer`) passed on both legs.<!-- claim: ci-green-node-24-26 -->
+CI is green on GitHub (Node 24 and Node 26): [CI #16 (dd71f85, success)](https://github.com/Sobkq/sic-escrow-elizaos/actions/runs/51444371931) passed the matrix `test` job on both Node legs (`npm ci`, `npm run typecheck`, `npm test`, `npm run test:invariants`, `npm run build`, `npm run smoke:mcp`, package-content assertion), plus the separate `consumer-smoke` job (`npm run test:consumer`) and the `windows` job (typecheck + unit tests).<!-- claim: ci-green-node-24-26 -->

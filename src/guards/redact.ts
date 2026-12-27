@@ -53,7 +53,7 @@ function secretEnvValues(env: NodeJS.ProcessEnv): string[] {
     if (!value) continue;
     const trimmed = value.trim();
     if (trimmed.length < MIN_SECRET_LENGTH) continue;
-    const named = SECRET_ENV_SUFFIX.test(name) || (trimmed.length >= SHORT_SECRET_LENGTH && SECRET_ENV_NAME.test(name));
+    const named = SECRET_ENV_SUFFIX.test(name) || SECRET_ENV_NAME.test(name);
     if (named || HEX_32_BYTES.test(trimmed)) values.add(trimmed);
   }
   return [...values];

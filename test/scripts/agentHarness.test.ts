@@ -388,6 +388,12 @@ describe("requireNode", () => {
     requireNode(24);
     assert.throws(() => requireNode(999), /Node\.js >= 999 is required/);
   });
+
+  test("the Node floor is enforced at install time too (engine-strict)", () => {
+    // engines.node only warns by default; .npmrc makes npm ci/install refuse.
+    const npmrc = readFileSync(new URL("../../.npmrc", import.meta.url), "utf8");
+    assert.match(npmrc, /^engine-strict=true$/m);
+  });
 });
 
 describe("portInUse", () => {
