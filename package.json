@@ -57,10 +57,11 @@
     "typecheck": "tsc --noEmit",
     "smoke:mcp": "node scripts/mcp-smoke.mjs",
     "setup:demo": "tsx scripts/setup-demo.ts",
-    "demo": "tsx scripts/demo.ts",
+    "demo": "tsx scripts/setup-demo.ts && tsx scripts/demo.ts",
     "demo:edge": "tsx scripts/demo-edge.ts",
     "svg": "tsx scripts/render-svg.ts",
-    "mainnet:check": "tsx scripts/mainnet-check.ts"
+    "mainnet:check": "tsx scripts/mainnet-check.ts",
+    "demo:eliza": "tsx scripts/setup-demo.ts && tsx scripts/demo-eliza.ts"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.24.0",

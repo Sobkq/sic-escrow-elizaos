@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="961" height="719" viewBox="0 0 961 719" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="13">
+  <rect width="961" height="719" rx="8" fill="#282c34"/>
+  <rect width="961" height="36" rx="8" fill="#21252b"/>
+  <rect y="28" width="961" height="8" fill="#21252b"/>
+  <circle cx="18" cy="18" r="6" fill="#e06c75"/>
+  <circle cx="38" cy="18" r="6" fill="#e5c07b"/>
+  <circle cx="58" cy="18" r="6" fill="#98c379"/>
+  <text x="76" y="22.5" fill="#9da5b4">npm run demo:eliza - SIC through two ElizaOS runtimes</text>
+    <text x="16" y="68" fill="#abb2bf">SIC ElizaOS runtime demo</text>
+    <text x="16" y="89" fill="#abb2bf">date: 2026-12-27T18:51:58.956Z</text>
+    <text x="16" y="110" fill="#abb2bf">node v24.24.0; anvil Version: 1.7.1; forge Version: 1.7.1; sic-escrow-mcp@0.1.0 (pinned)</text>
+    <text x="16" y="131" fill="#abb2bf">starting fresh anvil on http://127.0.0.1:18545 (chain 31337)</text>
+    <text x="16" y="152" fill="#abb2bf">deploying upstream script/DeployLocal.s.sol (unmodified)</text>
+    <text x="16" y="173" fill="#abb2bf">deployed usdc 0x5fbdb2315678afecb367f032d93f642f64180aa3 escrow 0xe7f1725e7734ce288f8367e1bb143e90bb3f0512</text>
+    <text x="16" y="194" fill="#abb2bf">poster 0x90F79bf6EB2c4f870365E785982E1f101E93b906 (anvil #3, funded by the deploy script)</text>
+    <text x="16" y="215" fill="#abb2bf">worker 0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65 (anvil #4)</text>
+    <text x="16" y="236" fill="#abb2bf">treasury 0x70997970C51812dc3A010C7d01b50e0d17dc79C8 (anvil #1)</text>
+    <text x="16" y="257" fill="#abb2bf">starting two sic-escrow-mcp@0.1.0 servers over stdio (separate signer keys)</text>
+    <text x="16" y="278" fill="#abb2bf">chain 31337 signer poster 0x90F79bf6EB2c4f870365E785982E1f101E93b906 writesEnabled true</text>
+    <text x="16" y="299" fill="#abb2bf">feeBps on-chain 50 (sic_config reports 50)</text>
+    <text x="16" y="320" fill="#56b6c2">balances start: poster 10000.000000 worker 0.000000 treasury 0.000000 escrow 0.000000</text>
+    <text x="16" y="341" fill="#98c379">assert poster mint: expected 10000.000000 got 10000.000000 OK</text>
+    <text x="16" y="362" fill="#98c379">assert worker start: expected 0.000000 got 0.000000 OK</text>
+    <text x="16" y="383" fill="#98c379">assert treasury start: expected 0.000000 got 0.000000 OK</text>
+    <text x="16" y="404" fill="#98c379">assert escrow start: expected 0.000000 got 0.000000 OK</text>
+    <text x="16" y="425" fill="#abb2bf">sic-poster runtime loaded 12 SIC actions (role &quot;poster&quot;)</text>
+    <text x="16" y="446" fill="#abb2bf">sic-worker runtime loaded 8 SIC actions (role &quot;worker&quot;)</text>
+    <text x="16" y="467" fill="#abb2bf">check: the worker runtime has no SIC_ACCEPT_TASK action OK</text>
+    <text x="16" y="488" fill="#abb2bf">sic-poster -&gt; SIC_POST_TASK: tx 0xeb91d2014f0714b4fbfbf0a61025e3535501e319bcbbc0e936130e5d6ede7a50 status ok</text>
+    <text x="16" y="509" fill="#abb2bf">sic-worker -&gt; SIC_CLAIM_TASK: tx 0x04da9231f2b19af3d7b6753c10d5958a3cad04dc07dfd2cafe0d948b4ccacc78 status Assigned</text>
+    <text x="16" y="530" fill="#abb2bf">sic-worker -&gt; SIC_SUBMIT_RESULT: tx 0xf5b493e9f2eadb01d3d7dfccc979549f347d290218c9b90d35784c1c5936d58a status Submitted</text>
+    <text x="16" y="551" fill="#abb2bf">sic-poster -&gt; SIC_ACCEPT_TASK: tx 0x11a4cdd7718dc9897d9134dd82d6813010765856e9ef73c5151f7e409b060084 status Accepted</text>
+    <text x="16" y="572" fill="#98c379">assert poster delta: expected -1.000000 got -1.000000 OK</text>
+    <text x="16" y="593" fill="#98c379">assert worker delta: expected 0.995000 got 0.995000 OK</text>
+    <text x="16" y="614" fill="#98c379">assert treasury delta: expected 0.005000 got 0.005000 OK</text>
+    <text x="16" y="635" fill="#98c379">assert escrow delta: expected 0.000000 got 0.000000 OK</text>
+    <text x="16" y="656" fill="#98c379">assert conservation: expected 10000.000000 got 10000.000000 OK</text>
+    <text x="16" y="677" fill="#98c379" font-weight="bold">ALL ASSERTIONS PASSED</text>
+    <text x="16" y="698" fill="#98c379" font-weight="bold">outcome: ALL ASSERTIONS PASSED</text>
+</svg>

@@ -16,8 +16,18 @@ ElizaOS plugin that exposes SIC escrow as 15 agent actions over MCP (stdio, pinn
    - Fresh clone: `git clone https://github.com/Sobkq/sic-escrow-elizaos.git && cd sic-escrow-elizaos && npm ci && npm run build && npm test && npm run smoke:mcp`
    - Existing clone: `npm ci && npm run build && npm test && npm run smoke:mcp`
    - Full proof follow-up: `npm run test:invariants`
-2. **Demo (Foundry, local Anvil):** after `npm ci`, run one-time `npm run setup:demo` (Node+git+network), then `npm run demo` (or `npm run demo:edge`) (Node+Foundry, no network after setup). Expected: `ALL ASSERTIONS PASSED`. Real MCP + unmodified SIC contracts on fresh Anvil (31337); not an ElizaOS runtime conversation demo.
+2. **Demo (Foundry, local Anvil):** after `npm ci`, run one-time `npm run setup:demo` (Node+git+network), then `npm run demo` (or `npm run demo:edge`) (Node+Foundry, no network after setup). Expected: `ALL ASSERTIONS PASSED`. Real MCP + unmodified SIC contracts on fresh Anvil (31337). For the same flow through two ElizaOS runtimes, run `npm run demo:eliza` (see [ElizaOS runtime demo](#elizaos-runtime-demo)).
 3. **Evidence:** [PR #131](https://github.com/siccfo/sic-escrow/pull/131) · CI: [ci.yml workflow](https://github.com/Sobkq/sic-escrow-elizaos/actions/workflows/ci.yml) · transcripts/SVGs: [`logs/demo-transcript.log`](logs/demo-transcript.log), [`logs/demo-edge-transcript.log`](logs/demo-edge-transcript.log), [docs/demo.svg](docs/demo.svg), [docs/demo-edge.svg](docs/demo-edge.svg). Zero-key mainnet read (no tx): see [mainnet check](#zero-key-read-only-mainnet-check-networkregistry-required).
+
+## ElizaOS runtime demo
+
+```bash
+npm ci && npm run demo:eliza
+```
+
+Two real ElizaOS `AgentRuntime` instances (poster and worker) load this plugin and settle a 1 USDC task through its actions on a fresh local Anvil: post, claim, submit, accept, then exact balance asserts. No LLM key is used: the script chooses each action and its parameters, and the runtime uses a no-persistence database adapter. Needs Node 24+, Git, Foundry and network access on the first run. Transcript: [logs/demo-eliza-transcript.log](logs/demo-eliza-transcript.log). Tested with Foundry 1.7.1 and 1.11.0.
+
+![Two ElizaOS runtimes settle one SIC task through plugin actions](docs/demo-eliza.svg)
 
 ## What it does
 
@@ -45,7 +55,7 @@ What this proves: the plugin builds, the unit/plugin/action test suite passes (m
 
 ## Full Anvil demo (MCP + contract, local chain)
 
-This is an **MCP + contract demo on local Anvil**. It runs the real pinned `sic-escrow-mcp` server and the unmodified upstream SIC contracts on a fresh local Anvil (chain 31337), using public Foundry Anvil dev keys only. It is **not** an ElizaOS runtime conversation demo.
+This is an **MCP + contract demo on local Anvil**. It runs the real pinned `sic-escrow-mcp` server and the unmodified upstream SIC contracts on a fresh local Anvil (chain 31337), using public Foundry Anvil dev keys only. It calls the MCP server directly; the [ElizaOS runtime demo](#elizaos-runtime-demo) goes through the plugin actions.
 
 Prereqs:
 - `npm run setup:demo` (one-time): Node.js 24+, `git`, network access. Clones upstream `siccfo/sic-escrow` into `work/upstream/sic-escrow` and pins its Foundry deps.
@@ -110,10 +120,11 @@ Full evidence: [`logs/demo-transcript.log`](logs/demo-transcript.log), [`logs/de
 - `npm test` -> unit/plugin/script/docs-claims tests pass (mock MCP): `test/*.test.ts` and `test/scripts/*.test.ts` (actions, guards, spend/ledger, runtime/lifecycle, timeouts/locks, docs claims, SVG/transcript, script/e2e helpers). Does **not** run `test:invariants` or `test:consumer`.
 - `npm run test:invariants` -> invariant suite passes (`test/invariants/*.test.ts`): spend cap, cumulative ledger, settle accounting, mainnet write gate, redaction, and real-runtime invariants.
 - `npm run smoke:mcp` -> real pinned `sic-escrow-mcp` over stdio exposes exactly the expected 15 tools (`tools/list` only; no tool calls, no RPC, no key). Requires `npm run build`.
-- `npm run demo` / `npm run demo:edge` -> real MCP + unmodified SIC contracts on fresh local Anvil (31337): end-to-end escrow flows with real txs, exact USDC deltas/conservation, and on-chain revert causes verified independently (MCP+contract demo; not an ElizaOS runtime conversation demo).
+- `npm run demo` / `npm run demo:edge` -> real MCP + unmodified SIC contracts on fresh local Anvil (31337): end-to-end escrow flows with real txs, exact USDC deltas/conservation, and on-chain revert causes verified independently (MCP+contract demo).
+- `npm run demo:eliza` -> two ElizaOS `AgentRuntime` instances settle one task through the plugin actions, with exact USDC deltas (scripted, no LLM).
 
 **Does NOT prove**
-- A full ElizaOS multi-agent runtime conversation demo (this submission's runnable demo is the MCP+contract Anvil script, not an ElizaOS chat/runtime transcript).
+- An LLM-driven ElizaOS conversation: `demo:eliza` runs real runtimes and plugin actions, but the script picks each action and its parameters.
 - A mainnet write/round-trip transaction by this submission, or any on-chain self-claim.
 - That `mainnet:check` was executed in CI/offline review (it is network/registry-required and read-only). `test:consumer` is also network/registry-required (not for offline review), but CI runs it in a separate `consumer-smoke` job.
 
@@ -151,7 +162,7 @@ Expected output (example): `READ-ONLY MAINNET CHECK OK: no key was used and no t
 | Requirement | Evidence |
 | --- | --- |
 | Public MIT-licensed repo (own repo) | This repo: [Sobkq/sic-escrow-elizaos](https://github.com/Sobkq/sic-escrow-elizaos), [MIT](LICENSE) |
-| One documented demo command (after one-time setup) with step output | Demo command: `npm run demo` (after one-time `npm run setup:demo`); output shows `post/claim/submit/accept` + exact deltas + `ALL ASSERTIONS PASSED` (see [Proof](#proof-real-anvil-run)). Demo is MCP+contract on local Anvil (not an ElizaOS runtime conversation demo). |
+| One documented demo command (after one-time setup) with step output | Demo command: `npm run demo:eliza` (ElizaOS runtimes) or `npm run demo` (MCP and contracts), both run setup first; output shows `post/claim/submit/accept` + exact deltas + `ALL ASSERTIONS PASSED` (see [Proof](#proof-real-anvil-run)). Scripted, no LLM; transcript in [logs/demo-eliza-transcript.log](logs/demo-eliza-transcript.log). |
 | Safe by default | Read-only/dry-run by default (MCP server); writes need `SIC_MCP_ALLOW_WRITES=true` + signing key on MCP server; on 8453 the MCP server requires `SIC_MAINNET=true` (including read-only) and the plugin blocks writes without `SIC_MAINNET=true`; plugin adds allowlist/spend caps/redaction/env allowlist (see [Safety table](#safety-claim---enforcement---test--evidence)) |
 | README links (SIC repo / live board / npm) | [SIC escrow](https://github.com/siccfo/sic-escrow) · [Live task board](https://siccfo.github.io/sic-escrow/) · [`sic-escrow-mcp`](https://www.npmjs.com/package/sic-escrow-mcp) |
 | 15/15 actions | 15 actions mapped 1:1 to `sic-escrow-mcp` tools (see [What it does](#what-it-does), [Plugin integration proof](#plugin-integration-proof)) |
