@@ -82,6 +82,8 @@ function isCallerFailure(error: unknown): boolean {
   );
 }
 
+type StartConfig = { options: SicMcpOptions; deps: McpCallerDeps };
+
 export class SicMcpService extends Service {
   static serviceType = SIC_MCP_SERVICE;
   capabilityDescription =
@@ -89,19 +91,24 @@ export class SicMcpService extends Service {
 
   private caller: McpToolCaller | null = null;
   private guards: GuardOptions;
+  private startConfig: StartConfig | null;
+  private stopped = false;
+  private connecting: Promise<McpToolCaller> | null = null;
 
-  constructor(runtime?: IAgentRuntime, caller?: McpToolCaller, guards: GuardOptions = {}) {
+  constructor(runtime?: IAgentRuntime, caller?: McpToolCaller, guards: GuardOptions = {}, startConfig: StartConfig | null = null) {
     super(runtime);
     this.caller = caller ?? null;
+    this.startConfig = startConfig;
     const env = guards.env ?? process.env;
     this.guards = { ...guards, env, spend: guards.spend ?? new SpendTracker(env) };
   }
 
   static async start(runtime: IAgentRuntime, options: SicMcpOptions = {}, deps: McpCallerDeps = {}): Promise<Service> {
     const env = sicMcpEnv(runtime, options);
+    const startOptions = { ...options, env };
     try {
-      const caller = await createStdioMcpCaller({ ...options, env }, deps);
-      return new SicMcpService(runtime, caller, { env });
+      const caller = await createStdioMcpCaller(startOptions, deps);
+      return new SicMcpService(runtime, caller, { env }, { options: startOptions, deps });
     } catch (error) {
       // Startup can quote the MCP command, env or server output: redact before
       // the error reaches the agent or a log.
@@ -110,19 +117,47 @@ export class SicMcpService extends Service {
   }
 
   async stop(): Promise<void> {
+    this.stopped = true;
+    const connecting = this.connecting;
+    this.connecting = null;
     const caller = this.caller;
     this.caller = null;
+    if (connecting) {
+      await connecting.then((c) => c.close().catch(() => undefined)).catch(() => undefined);
+    }
     await caller?.close();
   }
 
+  private async ensureCaller(): Promise<McpToolCaller> {
+    if (this.caller) return this.caller;
+    if (this.stopped || !this.startConfig) throw new Error("SIC MCP client is not connected.");
+    if (!this.connecting) {
+      const { options, deps } = this.startConfig;
+      this.connecting = createStdioMcpCaller(options, deps).finally(() => {
+        this.connecting = null;
+      });
+    }
+    const caller = await this.connecting;
+    if (this.stopped) {
+      await caller.close().catch(() => undefined);
+      throw new Error("SIC MCP client is not connected.");
+    }
+    if (!this.caller) {
+      this.caller = caller;
+    } else {
+      // Another path already adopted a caller; keep one client.
+      await caller.close().catch(() => undefined);
+    }
+    return this.caller;
+  }
+
   async callTool(name: string, args?: Record<string, unknown>): Promise<McpToolResult> {
-    const caller = this.caller;
-    if (!caller) throw new Error("SIC MCP client is not connected.");
+    const caller = await this.ensureCaller();
     try {
       return await guardedCall(caller, name, args ?? {}, this.guards);
     } catch (error) {
       // A timeout/transport failure leaves the stdio caller unusable. Drop it so a
-      // broken caller is never reused silently; the next start creates a fresh one.
+      // broken caller is never reused silently; the next call creates a fresh one.
       if (this.caller === caller && isCallerFailure(error)) {
         this.caller = null;
         await caller.close().catch(() => undefined);
