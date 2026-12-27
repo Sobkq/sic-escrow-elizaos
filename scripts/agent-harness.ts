@@ -413,6 +413,18 @@ export function encodeWord(arg: bigint | string): string {
   return hex.padEnd(64, "0");
 }
 
+/** Escrow errors the demos expect, for Foundry builds that print only the selector. */
+const CAST_SELECTOR_ERRORS = [
+  "PosterCannotWork()",
+  "InvalidStatus(uint8)",
+  "NotRefundable(uint8)",
+  "NotArbiter()",
+  "NotPoster()",
+  "DeadlineNotReached()",
+  "ReviewWindowElapsed()",
+  "ReviewWindowNotElapsed()",
+];
+
 /**
  * Reproduces a reverting call with cast and returns the decoded reason
  * (e.g. "InvalidStatus(2)"), or undefined when the call does not revert. The
@@ -427,6 +439,17 @@ export async function revertReason(probe: RevertProbe, escrow: string, rpcUrl: s
     timeoutMs: 30_000,
   });
   if (result.code === 0) return undefined;
+  // Some Foundry versions (e.g. 1.7.1) print only the custom error selector, on stderr.
+  const selectorHit = `${result.stderr}${result.stdout}`.match(/data: \\?"(0x[0-9a-fA-F]{8})/)?.[1];
+  if (selectorHit) {
+    for (const signature of CAST_SELECTOR_ERRORS) {
+      const selector = firstLine((await run("cast", ["sig", signature], { timeoutMs: 30_000 })).stdout);
+      if (selector.toLowerCase() !== selectorHit.toLowerCase()) continue;
+      const name = signature.slice(0, signature.indexOf("("));
+      const arg = `${result.stderr}${result.stdout}`.match(/data: \\?"0x[0-9a-fA-F]{8}([0-9a-fA-F]{64})/)?.[1];
+      return arg ? `${name}(${BigInt(`0x${arg}`)})` : name;
+    }
+  }
   try {
     const json = JSON.parse(result.stdout) as {
       errors?: Array<{ message?: string; details?: { reason?: string; message?: string } }>;

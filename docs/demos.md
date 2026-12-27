@@ -39,7 +39,7 @@ Both demos accept `--no-write` (`npm run demo -- --no-write`): every assertion s
 
 **Proves (MCP + contract E2E):** a real `sic-escrow-mcp` server process per signer driving real transactions against unmodified upstream contracts on a fresh Anvil - exact USDC deltas (zero tolerance), USDC conservation, and negative paths whose revert cause is verified independently. The MCP only reports `The contract function "X" reverted.`, so the harness reproduces the call with `cast call` and matches the decoded error (e.g. `InvalidStatus(2)`): a revert without a reason fails the demo instead of passing.
 
-**Does not prove (not an ElizaOS runtime conversation demo):** this does not exercise an ElizaOS agent/runtime conversation. The ElizaOS plugin layer is proven by `npm test` (action/runtime/script layer, mock MCP), `npm run test:invariants` (guards/spend/redaction/mainnet-gate invariants, mock MCP / real-runtime invariants), and `npm run smoke:mcp` (real pinned MCP 15-tool surface over stdio, `tools/list` only, after `npm run build`).
+**Does not prove:** this script calls the MCP server directly, without an ElizaOS runtime (`npm run demo:eliza` covers that path, scripted, with no LLM). The ElizaOS plugin layer is proven by `npm test` (action/runtime/script layer, mock MCP), `npm run test:invariants` (guards/spend/redaction/mainnet-gate invariants, mock MCP / real-runtime invariants), and `npm run smoke:mcp` (real pinned MCP 15-tool surface over stdio, `tools/list` only, after `npm run build`).
 
 ## Two-agent happy path
 
