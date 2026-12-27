@@ -680,20 +680,21 @@ export async function startDemo(transcript: Transcript, options: StartOptions): 
     await poster?.close().catch(() => {});
     await worker?.close().catch(() => {});
     await arbiter?.close().catch(() => {});
-    if (anvil?.pid) {
+    const proc = anvil;
+    if (proc?.pid) {
       if (process.platform === "win32") {
-        spawnSync("taskkill", ["/PID", String(anvil.pid), "/T", "/F"], { stdio: "ignore" });
+        spawnSync("taskkill", ["/PID", String(proc.pid), "/T", "/F"], { stdio: "ignore" });
       } else {
-        const exited = new Promise<void>((resolve) => anvil.once("close", () => resolve()));
+        const exited = new Promise<void>((resolve) => proc.once("close", () => resolve()));
         try {
-          anvil.kill("SIGTERM");
+          proc.kill("SIGTERM");
         } catch {
           // already gone
         }
         await Promise.race([exited, new Promise<void>((resolve) => setTimeout(resolve, 2_000))]);
-        if (anvil.exitCode === null && anvil.signalCode === null) {
+        if (proc.exitCode === null && proc.signalCode === null) {
           try {
-            anvil.kill("SIGKILL");
+            proc.kill("SIGKILL");
           } catch {
             // already gone
           }
