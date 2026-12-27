@@ -151,7 +151,7 @@ describe("cross-process ledger lock (real child processes)", { concurrency: fals
   test("an unreadable lock (EACCES) is not broken by age: a live holder may own it", async (t) => {
     const dir = tempDir(t);
     const env = { SIC_SPEND_LEDGER: path.join(dir, "spend.jsonl") };
-    const lock = `${env.SIC_SPEND_LEDGER}.lock`;
+    const lock = path.join(fs.realpathSync.native(dir), `${path.basename(env.SIC_SPEND_LEDGER).toLowerCase()}.lock`);
     writeFileSync(lock, "half-written owner\n");
     // Older than any stale age: breaking by age would take it away at once.
     const old = new Date(Date.now() - 120_000);
@@ -253,7 +253,7 @@ describe("lock fail-closed (unit probes)", { concurrency: false }, () => {
   test("a lock that cannot be opened is never unlinked: it may be a live holder's", async (t) => {
     const dir = tempDir(t);
     const env = { SIC_SPEND_LEDGER: path.join(dir, "spend.jsonl") };
-    const lock = `${env.SIC_SPEND_LEDGER}.lock`;
+    const lock = path.join(fs.realpathSync.native(dir), `${path.basename(env.SIC_SPEND_LEDGER).toLowerCase()}.lock`);
     const foreign = `${JSON.stringify({ pid: process.pid, token: "foreign", ts: Date.now() })}\n`;
     writeFileSync(lock, foreign);
     const realOpen = fs.openSync;
