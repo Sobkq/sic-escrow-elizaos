@@ -18,8 +18,8 @@ npm run build
 
 - `npm test` - unit tests use a mock MCP caller: no server, no chain, no keys.
 - `npm run typecheck` and `npm run build` are clean.
-- `npm pack --dry-run` lists `dist/`, `README.md`, `LICENSE` and `SECURITY.md`.
-- If you touched the MCP client or the demo harness, both demos still end with `ALL ASSERTIONS PASSED`:
+- `npm pack --dry-run` lists `dist/`, `docs/`, `README.md`, `LICENSE` and `SECURITY.md`.
+- If you touched the MCP client or the demo harness, the happy-path demo ends with `ALL ASSERTIONS PASSED` and the edge demo ends with `ALL EDGE SCENARIOS PASSED`:
 
 ```bash
 npm run demo

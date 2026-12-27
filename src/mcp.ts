@@ -406,12 +406,21 @@ export async function createStdioMcpCaller(options: SicMcpOptions = {}, deps: Mc
     throw new Error(redactEnvValues(errorMessage(error), env));
   }
 
+  let closePromise: Promise<void> | null = null;
+  const awaitClose = async (): Promise<void> => {
+    if (closePromise) {
+      await closePromise;
+      return;
+    }
+    closePromise = Promise.allSettled([client.close(), transport?.close()]).then(() => undefined);
+    await closePromise;
+  };
+
   const markBroken = (message: string): void => {
     if (brokenMessage) return;
     brokenMessage = message;
     closed = true;
-    void client.close().catch(() => undefined);
-    void transport?.close().catch(() => undefined);
+    void awaitClose();
   };
   const assertOpen = (): void => {
     if (brokenMessage) throw new Error(brokenMessage);
@@ -453,11 +462,12 @@ export async function createStdioMcpCaller(options: SicMcpOptions = {}, deps: Mc
       }
     },
     async close(): Promise<void> {
-      if (closed) return;
+      if (closed) {
+        await closePromise;
+        return;
+      }
       closed = true;
-      const closers: Promise<unknown>[] = [client.close().catch(() => undefined)];
-      if (transport) closers.push(transport.close().catch(() => undefined));
-      await Promise.allSettled(closers);
+      await awaitClose();
     },
   };
 }

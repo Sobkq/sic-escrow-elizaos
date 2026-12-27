@@ -158,7 +158,10 @@ describe("cross-process ledger lock (real child processes)", { concurrency: fals
     utimesSync(lock, old, old);
     const realRead = fs.readFileSync;
     fs.readFileSync = ((file: unknown, ...rest: unknown[]) => {
-      if (file === lock) throw Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
+      const same = process.platform === "win32"
+        ? String(file).toLowerCase() === lock.toLowerCase()
+        : String(file) === lock;
+      if (same) throw Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
       return (realRead as (...args: unknown[]) => unknown)(file, ...rest);
     }) as typeof fs.readFileSync;
     syncBuiltinESMExports();
@@ -255,7 +258,10 @@ describe("lock fail-closed (unit probes)", { concurrency: false }, () => {
     writeFileSync(lock, foreign);
     const realOpen = fs.openSync;
     fs.openSync = ((file: unknown, ...rest: unknown[]) => {
-      if (file === lock) throw Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
+      const same = process.platform === "win32"
+        ? String(file).toLowerCase() === lock.toLowerCase()
+        : String(file) === lock;
+      if (same) throw Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
       return (realOpen as (...args: unknown[]) => number)(file, ...rest);
     }) as typeof fs.openSync;
     syncBuiltinESMExports();
