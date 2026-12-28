@@ -12,7 +12,7 @@ import path from "node:path";
 import { describe, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { SpendTracker, lockTimeoutMs } from "../src/guards/spend.js";
+import { SpendTracker, ledgerLockPath, lockTimeoutMs } from "../src/guards/spend.js";
 
 const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const TSX_CLI = path.join(PLUGIN_ROOT, "node_modules", "tsx", "dist", "cli.mjs");
@@ -278,7 +278,7 @@ describe("lock fail-closed (unit probes)", { concurrency: false }, () => {
   test("win32 EPERM on an existing lock is treated as contention (never unlinked), then succeeds once released", async (t) => {
     const dir = tempDir(t);
     const env = { SIC_SPEND_LEDGER: path.join(dir, "spend.jsonl") };
-    const lock = `${env.SIC_SPEND_LEDGER}.lock`;
+    const lock = ledgerLockPath(env.SIC_SPEND_LEDGER);
     const foreign = `${JSON.stringify({ pid: process.pid, token: "live-holder", ts: Date.now() })}\n`;
     writeFileSync(lock, foreign);
     t.after(() => {
@@ -324,7 +324,7 @@ describe("lock fail-closed (unit probes)", { concurrency: false }, () => {
   test("win32 EPERM when the lock file does not exist fails fast (no spin)", async (t) => {
     const dir = tempDir(t);
     const env = { SIC_SPEND_LEDGER: path.join(dir, "spend.jsonl"), SIC_LOCK_TIMEOUT_MS: "50" };
-    const lock = `${env.SIC_SPEND_LEDGER}.lock`;
+    const lock = ledgerLockPath(env.SIC_SPEND_LEDGER);
     const realOpen = fs.openSync;
     const realPlatform = process.platform;
     Object.defineProperty(process, "platform", { value: "win32", configurable: true });
@@ -351,7 +351,7 @@ describe("lock fail-closed (unit probes)", { concurrency: false }, () => {
   test("EACCES on an existing lock still fails immediately (regression)", async (t) => {
     const dir = tempDir(t);
     const env = { SIC_SPEND_LEDGER: path.join(dir, "spend.jsonl"), SIC_LOCK_TIMEOUT_MS: "50" };
-    const lock = path.join(fs.realpathSync.native(dir), `${path.basename(env.SIC_SPEND_LEDGER).toLowerCase()}.lock`);
+    const lock = ledgerLockPath(env.SIC_SPEND_LEDGER);
     const foreign = `${JSON.stringify({ pid: process.pid, token: "foreign", ts: Date.now() })}\n`;
     writeFileSync(lock, foreign);
     const realOpen = fs.openSync;
