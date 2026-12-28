@@ -48,6 +48,8 @@ export function findRepoRoot(
 export const REPO_ROOT = findRepoRoot(PACKAGE_ROOT);
 export const UPSTREAM_ROOT = path.join(REPO_ROOT, "work", "upstream", "sic-escrow");
 export const UPSTREAM_REPO = "https://github.com/siccfo/sic-escrow";
+/** Upstream commit the demos are tested against. */
+export const UPSTREAM_REV = "748dba11d6abe08a79dd68070b35c719f764ca9f";
 
 /** The missing-checkout error names the one command that fixes it, not just the path. */
 export function missingUpstreamError(root: string = UPSTREAM_ROOT): Error {
