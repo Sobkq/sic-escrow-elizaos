@@ -562,16 +562,20 @@ async function acquireFileLock(lockPath: string, timeoutMs: number): Promise<() 
   // Monotonic: a wall clock that steps back must not extend the wait forever.
   const started = performance.now();
   const owner: LockOwner = { pid: process.pid, token: randomUUID(), ts: Date.now() };
+  let lastCreateError: unknown;
   for (;;) {
     let fd: number | undefined;
     try {
       fd = openSync(lockPath, "wx");
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") {
+      const errno = error as NodeJS.ErrnoException;
+      const winContended = process.platform === "win32" && errno.code === "EPERM" && existsSync(lockPath);
+      if (errno.code !== "EEXIST" && !winContended) {
         // A failed open never created this file: unlinking here could remove a
         // live holder's lock (EMFILE/EACCES/ENOSPC break mutual exclusion).
         throw new Error(`Refusing to spend: the spend ledger lock ${lockPath} could not be created (${errorMessage(error)}).`);
       }
+      lastCreateError = error;
     }
     if (fd !== undefined) {
       try {
@@ -639,6 +643,8 @@ async function acquireFileLock(lockPath: string, timeoutMs: number): Promise<() 
           "The lock file exists but its owner cannot be read. A live holder may own it, so it is never removed automatically: " +
           "find the process holding it and stop it if it is stuck; only after proving no process holds it, remove the lock file.",
       );
+    } else if (!lockExists && elapsed > timeoutMs) {
+      throw new Error(`Refusing to spend: the spend ledger lock ${lockPath} could not be created (${errorMessage(lastCreateError)}).`);
     }
     await delay(LOCK_RETRY_MS);
   }

@@ -274,6 +274,104 @@ describe("lock fail-closed (unit probes)", { concurrency: false }, () => {
     assert.equal(existsSync(lock), true, "a failed open never removes the existing lock");
     assert.equal(readFileSync(lock, "utf8"), foreign, "the live holder's lock is intact");
   });
+
+  test("win32 EPERM on an existing lock is treated as contention (never unlinked), then succeeds once released", async (t) => {
+    const dir = tempDir(t);
+    const env = { SIC_SPEND_LEDGER: path.join(dir, "spend.jsonl") };
+    const lock = `${env.SIC_SPEND_LEDGER}.lock`;
+    const foreign = `${JSON.stringify({ pid: process.pid, token: "live-holder", ts: Date.now() })}\n`;
+    writeFileSync(lock, foreign);
+    t.after(() => {
+      if (existsSync(lock)) unlinkSync(lock);
+    });
+    const realOpen = fs.openSync;
+    const realPlatform = process.platform;
+    Object.defineProperty(process, "platform", { value: "win32", configurable: true });
+    fs.openSync = ((file: unknown, ...rest: unknown[]) => {
+      const same = process.platform === "win32"
+        ? String(file).toLowerCase() === lock.toLowerCase()
+        : String(file) === lock;
+      if (same && existsSync(lock)) {
+        throw Object.assign(new Error(`EPERM: operation not permitted, open '${lock}'`), { code: "EPERM" });
+      }
+      return (realOpen as (...args: unknown[]) => number)(file, ...rest);
+    }) as typeof fs.openSync;
+    syncBuiltinESMExports();
+    let outcome: "pending" | "reserved" | "refused" = "pending";
+    const pending = new SpendTracker(env).reserve(USDC).then(
+      () => {
+        outcome = "reserved";
+      },
+      () => {
+        outcome = "refused";
+      },
+    );
+    try {
+      await delay(300);
+      assert.equal(outcome, "pending", `EPERM on an existing lock must wait, not fail (got ${outcome})`);
+      assert.equal(existsSync(lock), true, "the contended lock is never removed on EPERM");
+      assert.equal(readFileSync(lock, "utf8"), foreign, "the live holder's lock is intact");
+      unlinkSync(lock); // holder releases
+      await pending;
+      assert.equal(outcome, "reserved", "reservation succeeds once the holder releases the lock");
+    } finally {
+      fs.openSync = realOpen;
+      Object.defineProperty(process, "platform", { value: realPlatform, configurable: true });
+      syncBuiltinESMExports();
+    }
+  });
+
+  test("win32 EPERM when the lock file does not exist fails fast (no spin)", async (t) => {
+    const dir = tempDir(t);
+    const env = { SIC_SPEND_LEDGER: path.join(dir, "spend.jsonl"), SIC_LOCK_TIMEOUT_MS: "50" };
+    const lock = `${env.SIC_SPEND_LEDGER}.lock`;
+    const realOpen = fs.openSync;
+    const realPlatform = process.platform;
+    Object.defineProperty(process, "platform", { value: "win32", configurable: true });
+    fs.openSync = ((file: unknown, ...rest: unknown[]) => {
+      const same = process.platform === "win32"
+        ? String(file).toLowerCase() === lock.toLowerCase()
+        : String(file) === lock;
+      if (same) {
+        throw Object.assign(new Error(`EPERM: operation not permitted, open '${lock}'`), { code: "EPERM" });
+      }
+      return (realOpen as (...args: unknown[]) => number)(file, ...rest);
+    }) as typeof fs.openSync;
+    syncBuiltinESMExports();
+    try {
+      await assert.rejects(() => new SpendTracker(env).reserve(USDC), /could not be created/);
+      assert.equal(existsSync(lock), false, "no lock file was created or removed spuriously");
+    } finally {
+      fs.openSync = realOpen;
+      Object.defineProperty(process, "platform", { value: realPlatform, configurable: true });
+      syncBuiltinESMExports();
+    }
+  });
+
+  test("EACCES on an existing lock still fails immediately (regression)", async (t) => {
+    const dir = tempDir(t);
+    const env = { SIC_SPEND_LEDGER: path.join(dir, "spend.jsonl"), SIC_LOCK_TIMEOUT_MS: "50" };
+    const lock = path.join(fs.realpathSync.native(dir), `${path.basename(env.SIC_SPEND_LEDGER).toLowerCase()}.lock`);
+    const foreign = `${JSON.stringify({ pid: process.pid, token: "foreign", ts: Date.now() })}\n`;
+    writeFileSync(lock, foreign);
+    const realOpen = fs.openSync;
+    fs.openSync = ((file: unknown, ...rest: unknown[]) => {
+      const same = process.platform === "win32"
+        ? String(file).toLowerCase() === lock.toLowerCase()
+        : String(file) === lock;
+      if (same) throw Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
+      return (realOpen as (...args: unknown[]) => number)(file, ...rest);
+    }) as typeof fs.openSync;
+    syncBuiltinESMExports();
+    try {
+      await assert.rejects(() => new SpendTracker(env).reserve(USDC), /could not be created/);
+    } finally {
+      fs.openSync = realOpen;
+      syncBuiltinESMExports();
+    }
+    assert.equal(existsSync(lock), true, "the lock is left in place on EACCES");
+    assert.equal(readFileSync(lock, "utf8"), foreign, "the holder's lock is intact");
+  });
 });
 
 // The recovery advice is part of the contract: a message that says "remove the
